@@ -31,13 +31,14 @@ export function NativeAdmissionsForm({ kind, available }: { kind: FormKind; avai
         body: JSON.stringify({ kind, id: attempt.current.id, fields, website: data.get("website") ?? "" }),
         signal: AbortSignal.timeout(20000),
       });
-      const result = await response.json();
-      if (!response.ok || result.id !== attempt.current.id) throw new Error(result.error || "We could not save your information. Please try again.");
+      const result = await response.json().catch(() => null);
+      if (!response.ok || result?.id !== attempt.current.id) throw new Error(typeof result?.error === "string" ? result.error : "We could not save your information. Please try again.");
       setComplete(true);
       // Form values stay in the form DOM for an explicitly configured,
       // consent-aware Ads tag. No personal information enters dataLayer.
       const w = window as unknown as { dataLayer?: unknown[] };
-      const leave = () => { if (kind === "ordering") window.location.assign("/payment/"); };
+      let leaving = false;
+      const leave = () => { if (kind === "ordering" && !leaving) { leaving = true; window.location.assign("/payment/"); } };
       if (["sosadmissions.com", "www.sosadmissions.com"].includes(window.location.hostname)) {
         w.dataLayer = w.dataLayer || [];
         w.dataLayer.push({ event: "sos_native_form_submitted", form_name: kind, eventCallback: leave, eventTimeout: 1500 });
@@ -45,7 +46,7 @@ export function NativeAdmissionsForm({ kind, available }: { kind: FormKind; avai
       if (kind === "ordering") window.setTimeout(leave, 1600);
       window.setTimeout(() => successRef.current?.focus(), 0);
     } catch (failure) {
-      setError(failure instanceof Error && failure.name !== "TimeoutError" ? failure.message : "We could not confirm your submission. Your answers are still here. Please try again.");
+      setError(failure instanceof Error && failure.name === "Error" ? failure.message : "We could not confirm your submission. Your answers are still here. Please try again.");
       window.setTimeout(() => errorRef.current?.focus(), 0);
     } finally { inFlight.current = false; setBusy(false); }
   }

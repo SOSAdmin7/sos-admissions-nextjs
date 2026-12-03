@@ -3,6 +3,12 @@ import nodemailer from "nodemailer";
 import { forms, type FormKind } from "./fields";
 import { getPool } from "./store";
 
+function acceptedMailbox(value: unknown): string {
+  if (typeof value === "string") return value.toLowerCase();
+  if (value && typeof value === "object" && "address" in value && typeof value.address === "string") return value.address.toLowerCase();
+  return "";
+}
+
 export function notificationText(kind: FormKind, id: string, fields: Record<string, string>) {
   return `${forms[kind].title}\nSubmission reference: ${id}\nThis records form submission, not payment confirmation.\n\n` + forms[kind].fields.map(field => `${field.label}\n${fields[field.id] || "(Not provided)"}`).join("\n\n");
 }
@@ -38,12 +44,20 @@ export async function deliverNotifications(sender?: (to: string, subject: string
         if (!entry) throw new Error("Missing submission");
         const subject = `SOS Admissions: ${entry.kind === "ordering" ? "new customer information" : "onboarding information"}`;
         const text = notificationText(entry.kind, job.submission_id, entry.fields);
-        const accepted = sender ? await sender(job.recipient, subject, text) : (await transport!.sendMail({ from: process.env.NATIVE_FORMS_MAIL_FROM, to: job.recipient, subject, text })).accepted?.some(value => value.toLowerCase() === job.recipient);
+        const accepted = sender ? await sender(job.recipient, subject, text) : (await transport!.sendMail({ from: process.env.NATIVE_FORMS_MAIL_FROM, to: job.recipient, subject, text })).accepted?.some(value => acceptedMailbox(value) === job.recipient);
         if (!accepted) throw new Error("Recipient not accepted");
-        const recorded = await pool.query(`UPDATE native_form_notifications SET sent_at = now(), lease_until = NULL
-          WHERE submission_id = $1 AND recipient = $2 AND lease_token = $3`, [job.submission_id, job.recipient, lease]);
         sent++;
-        if (recorded.rowCount !== 1) unrecorded++;
+        // SMTP acceptance and persistence are separate outcomes. Never label a
+        // database failure after acceptance as an ordinary transport rejection.
+        try {
+          const recorded = await pool.query(`UPDATE native_form_notifications SET sent_at = now(), lease_until = NULL
+            WHERE submission_id = $1 AND recipient = $2 AND lease_token = $3`, [job.submission_id, job.recipient, lease]);
+          if (recorded.rowCount !== 1) unrecorded++;
+        } catch {
+          unrecorded++;
+          // Leave the lease intact. Alert on the returned ambiguity before any
+          // later lease-expiry retry; SMTP may already have delivered this mail.
+        }
       } catch {
         // Persist the retry without logging message bodies or SMTP credentials.
         await pool.query(`UPDATE native_form_notifications SET lease_until = NULL,

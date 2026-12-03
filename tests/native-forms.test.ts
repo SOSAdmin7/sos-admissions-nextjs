@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import nodemailer from "nodemailer";
 import { randomUUID } from "node:crypto";
-import { after, test } from "node:test";
+import { after, before, test } from "node:test";
 import { checkOrigin, FormError, MAX_BODY_BYTES, readLimitedJson, validateSubmission } from "../src/lib/native-forms/validation";
 import { forms } from "../src/lib/native-forms/fields";
-import { formsEnabled, getPool, saveSubmission } from "../src/lib/native-forms/store";
+import { deliveryEnabled, formsEnabled, getPool, saveSubmission } from "../src/lib/native-forms/store";
 import { deliverNotifications, notificationText } from "../src/lib/native-forms/notifications";
 
 const valid = () => ({ kind: "ordering", id: randomUUID(), website: "", fields: { Field1: "Test educational goals", Field4: "test@example.invalid", Field326: "+1 202 555 0100", Field323: "Test Applicant", Field321: "" } });
@@ -55,9 +56,13 @@ test("staff notification contains all fields and no payment-success assertion", 
 const databaseUrl = process.env.NATIVE_FORMS_TEST_DB_URL;
 if (databaseUrl) {
   const parsed = new URL(databaseUrl);
-  if (parsed.hostname !== "127.0.0.1" || parsed.port !== "55439" || parsed.pathname !== "/native_forms_test") throw new Error("Tests only use the isolated local test database");
+  if (!["postgres:", "postgresql:"].includes(parsed.protocol) || parsed.hostname !== "127.0.0.1" || parsed.port !== "55439" || parsed.pathname !== "/native_forms_test" || parsed.search || parsed.hash) throw new Error("Tests only use the isolated local test database");
   process.env.NATIVE_FORMS_DATABASE_URL = databaseUrl;
   process.env.NATIVE_FORMS_RATE_SECRET = "test-only-random-rate-secret-not-for-production";
+  before(async () => {
+    const identity = await getPool().query("SELECT current_database() AS db, host(inet_server_addr()) AS host, inet_server_port() AS port");
+    assert.deepEqual(identity.rows[0], { db: "native_forms_test", host: "127.0.0.1", port: 55439 });
+  });
   after(async () => { await getPool().end(); });
 
   test("real PostgreSQL commits submission and both notification jobs atomically", async () => {
@@ -128,7 +133,6 @@ test("submission route fails closed with disabled forms", async () => {
 test("notification route rejects unauthorized requests and fails closed when delivery is disabled", async () => {
   const keys = ["NATIVE_FORMS_WORKER_SECRET", "NATIVE_FORMS_DELIVERY_ENABLED", "NATIVE_FORMS_ENABLED"] as const;
   const original = Object.fromEntries(keys.map(k => [k, process.env[k]]));
-  const nodemailer = (await import("nodemailer")).default;
   const createTransport = nodemailer.createTransport;
   nodemailer.createTransport = (() => { throw new Error("SMTP forbidden in route test"); }) as typeof nodemailer.createTransport;
   try {
@@ -215,5 +219,45 @@ if (databaseUrl) {
     assert.equal(result.processed, 2); assert.equal(result.acceptedByMailServer, 2); assert.equal(result.acceptedWithoutRecordedLease, 2);
     const rows = await getPool().query("SELECT sent_at, attempts FROM native_form_notifications WHERE submission_id=$1", [submission.id]);
     for (const row of rows.rows) { assert.equal(row.sent_at, null); assert.equal(row.attempts, 1); }
+  });
+}
+
+
+test("delivery can remain enabled while intake is disabled, but hard stop wins", () => {
+  const config: Record<string, string> = { NATIVE_FORMS_ENABLED: "false", NATIVE_FORMS_DELIVERY_ENABLED: "true", NATIVE_FORMS_NOTIFICATION_TRIGGER: "submission", NATIVE_FORMS_DATABASE_URL: "postgresql://127.0.0.1:55439/native_forms_test", NATIVE_FORMS_SMTP_HOST: "localhost", NATIVE_FORMS_SMTP_USER: "test", NATIVE_FORMS_SMTP_PASSWORD: "test", NATIVE_FORMS_MAIL_FROM: "test@example.invalid", NATIVE_FORMS_WORKER_SECRET: "w".repeat(32), NATIVE_FORMS_SMTP_PORT: "587" };
+  const original = Object.fromEntries(Object.keys(config).map(k => [k, process.env[k]]));
+  try { Object.assign(process.env, config); assert.equal(formsEnabled(), false); assert.equal(deliveryEnabled(), true); process.env.NATIVE_FORMS_DELIVERY_ENABLED = "false"; assert.equal(deliveryEnabled(), false); }
+  finally { for (const k of Object.keys(config)) { if (original[k] === undefined) delete process.env[k]; else process.env[k] = original[k]; } }
+});
+
+if (databaseUrl) {
+  test("accepted mail whose sent-at update fails retains lease and reports ambiguity", async () => {
+    await getPool().query("TRUNCATE native_form_notifications, native_form_submissions, native_form_rate_limits");
+    const submission = validateSubmission(valid()); await saveSubmission(submission, `sent-failure-${randomUUID()}`);
+    await getPool().query("ALTER TABLE native_form_notifications ADD CONSTRAINT test_reject_sent_at CHECK (submission_id <> '" + submission.id + "'::uuid OR sent_at IS NULL)");
+    try {
+      const result = await deliverNotifications(async () => true);
+      assert.equal(result.processed, 2); assert.equal(result.acceptedByMailServer, 2); assert.equal(result.acceptedWithoutRecordedLease, 2);
+      const rows = await getPool().query("SELECT sent_at, attempts, lease_token, lease_until > now() AS leased FROM native_form_notifications WHERE submission_id=$1", [submission.id]);
+      assert.equal(rows.rowCount, 2); for (const row of rows.rows) { assert.equal(row.sent_at, null); assert.equal(row.attempts, 1); assert.ok(row.lease_token); assert.equal(row.leased, true); }
+      const again = await deliverNotifications(async () => { throw new Error("Leased jobs must not be retried immediately"); }); assert.equal(again.processed, 0);
+    } finally { await getPool().query("ALTER TABLE native_form_notifications DROP CONSTRAINT test_reject_sent_at"); }
+  });
+
+  test("worker drains pending notifications while intake is disabled with fake transport", async () => {
+    await getPool().query("TRUNCATE native_form_notifications, native_form_submissions, native_form_rate_limits");
+    const submission = validateSubmission(valid()); await saveSubmission(submission, `drain-${randomUUID()}`);
+    const config: Record<string, string> = { NATIVE_FORMS_ENABLED: "false", NATIVE_FORMS_DELIVERY_ENABLED: "true", NATIVE_FORMS_NOTIFICATION_TRIGGER: "submission", NATIVE_FORMS_SMTP_HOST: "localhost", NATIVE_FORMS_SMTP_USER: "test", NATIVE_FORMS_SMTP_PASSWORD: "test", NATIVE_FORMS_MAIL_FROM: "test@example.invalid", NATIVE_FORMS_WORKER_SECRET: "w".repeat(32), NATIVE_FORMS_SMTP_PORT: "587" };
+    const original = Object.fromEntries(Object.keys(config).map(k => [k, process.env[k]]));
+    const createTransport = nodemailer.createTransport; const recipients: string[] = []; let closed = false;
+    nodemailer.createTransport = (() => ({ sendMail: async (message: {to: string}) => { recipients.push(message.to); return { accepted: [message.to === "ai@sosadmissions.com" ? { name: "Test Recipient", address: message.to } : message.to] }; }, close: () => { closed = true; } })) as unknown as typeof nodemailer.createTransport;
+    try {
+      Object.assign(process.env, config); assert.equal(formsEnabled(), false); assert.equal(deliveryEnabled(), true);
+      const { POST } = await import("../src/app/api/native-forms/notifications/route");
+      const response = await POST(new Request("https://example.invalid", { method: "POST", headers: { authorization: `Bearer ${config.NATIVE_FORMS_WORKER_SECRET}` } }));
+      assert.equal(response.status, 200); const result = await response.json(); assert.equal(result.processed, 2); assert.equal(result.acceptedByMailServer, 2); assert.equal(result.acceptedWithoutRecordedLease, 0);
+      assert.deepEqual(recipients.sort(), ["ai@sosadmissions.com", "joseph.ingam@sosadmissions.com"]); assert.equal(closed, true);
+      assert.equal((await getPool().query("SELECT count(*)::int AS n FROM native_form_notifications WHERE submission_id=$1 AND sent_at IS NOT NULL", [submission.id])).rows[0].n, 2);
+    } finally { nodemailer.createTransport = createTransport; for (const k of Object.keys(config)) { if (original[k] === undefined) delete process.env[k]; else process.env[k] = original[k]; } }
   });
 }

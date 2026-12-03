@@ -15,10 +15,17 @@ export function getPool() {
   return pool;
 }
 
+export function deliveryEnabled() {
+  if (process.env.NATIVE_FORMS_DELIVERY_ENABLED !== "true" || process.env.NATIVE_FORMS_NOTIFICATION_TRIGGER !== "submission") return false;
+  if (!["NATIVE_FORMS_DATABASE_URL", "NATIVE_FORMS_SMTP_HOST", "NATIVE_FORMS_SMTP_USER", "NATIVE_FORMS_SMTP_PASSWORD", "NATIVE_FORMS_MAIL_FROM"].every(k => Boolean(process.env[k]))) return false;
+  if ((process.env.NATIVE_FORMS_WORKER_SECRET?.length ?? 0) < 32 || ![465, 587].includes(Number(process.env.NATIVE_FORMS_SMTP_PORT || 587))) return false;
+  try { return ["postgres:", "postgresql:"].includes(new URL(process.env.NATIVE_FORMS_DATABASE_URL!).protocol); }
+  catch { return false; }
+}
+
 export function formsEnabled() {
-  // Production collection is allowed only after the notification policy and
-  // transport are explicitly configured; local tests never enable real mail.
-  if (process.env.NODE_ENV === "production" && (!process.env.VERCEL || process.env.NATIVE_FORMS_DELIVERY_ENABLED !== "true" || process.env.NATIVE_FORMS_NOTIFICATION_TRIGGER !== "submission")) return false;
+  // Intake can stop while previously accepted notification jobs drain.
+  if (process.env.NODE_ENV === "production" && (!process.env.VERCEL || !deliveryEnabled())) return false;
   if (process.env.NATIVE_FORMS_ENABLED !== "true" || !["NATIVE_FORMS_DATABASE_URL", "NATIVE_FORMS_ORIGIN", "NATIVE_FORMS_SMTP_HOST", "NATIVE_FORMS_SMTP_USER", "NATIVE_FORMS_SMTP_PASSWORD", "NATIVE_FORMS_MAIL_FROM"].every(k => Boolean(process.env[k]))) return false;
   if ((process.env.NATIVE_FORMS_RATE_SECRET?.length ?? 0) < 32 || (process.env.NATIVE_FORMS_WORKER_SECRET?.length ?? 0) < 32) return false;
   if (![465, 587].includes(Number(process.env.NATIVE_FORMS_SMTP_PORT || 587))) return false;

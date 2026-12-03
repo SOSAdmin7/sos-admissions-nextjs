@@ -16,6 +16,12 @@ export function NativeAdmissionsForm({ kind, available }: { kind: FormKind; avai
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [complete, setComplete] = useState(false);
+  const [uncertain, setUncertain] = useState(false);
+  const [errorAttempt, setErrorAttempt] = useState(0);
+  useEffect(() => {
+    if (complete) successRef.current?.focus();
+    else if (error) errorRef.current?.focus();
+  }, [complete, error, errorAttempt]);
   const existing = kind === "ordering" ? "/purchase/" : "/info-form/";
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -23,17 +29,22 @@ export function NativeAdmissionsForm({ kind, available }: { kind: FormKind; avai
     if (inFlight.current || complete) return;
     inFlight.current = true;
     setBusy(true); setError("");
-    const data = new FormData(event.currentTarget);
-    const fields = Object.fromEntries(spec.fields.map(field => [field.id, String(data.get(field.id) ?? "")]));
-    const serialized = JSON.stringify(fields);
-    if (attempt.current.serialized !== serialized) attempt.current = { serialized, id: crypto.randomUUID() };
+    let requestStarted = false;
+    let rejectedBeforeSave = false;
     try {
+      const data = new FormData(event.currentTarget);
+      const fields = Object.fromEntries(spec.fields.map(field => [field.id, String(data.get(field.id) ?? "")]));
+      const serialized = JSON.stringify(fields);
+      if (uncertain && serialized !== attempt.current.serialized) throw new Error("Please retry with the same answers to avoid sending your information twice.");
+      if (attempt.current.serialized !== serialized) attempt.current = { serialized, id: crypto.randomUUID() };
+      requestStarted = true;
       const response = await fetch("/api/native-forms/", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ kind, id: attempt.current.id, fields, website: data.get("website") ?? "" }),
         signal: AbortSignal.timeout(20000),
       });
       const result = await response.json().catch(() => null);
+      rejectedBeforeSave = [400, 403, 409, 413, 415, 429].includes(response.status) && typeof result?.error === "string";
       if (!response.ok || result?.id !== attempt.current.id) throw new Error(typeof result?.error === "string" ? result.error : "We could not save your information. Please try again.");
       setComplete(true);
       // Form values stay in the form DOM for an explicitly configured,
@@ -49,10 +60,15 @@ export function NativeAdmissionsForm({ kind, available }: { kind: FormKind; avai
           w.dataLayer.push({ event: "sos_native_form_submitted", form_name: kind, eventCallback: leave, eventTimeout: 1500 });
         }
       } catch { /* The saved submission remains successful if tracking fails. */ }
-      window.setTimeout(() => successRef.current?.focus(), 0);
     } catch (failure) {
-      setError(failure instanceof Error && failure.name === "Error" ? failure.message : "We could not confirm your submission. Your answers are still here. Please try again.");
-      window.setTimeout(() => errorRef.current?.focus(), 0);
+      const mayHaveSaved = uncertain || (requestStarted && !rejectedBeforeSave);
+      setUncertain(mayHaveSaved);
+      setErrorAttempt(value => value + 1);
+      setError(mayHaveSaved
+        ? "We could not confirm receipt. Please retry with the same answers to avoid sending your information twice."
+        : requestStarted && failure instanceof Error
+          ? failure.message
+          : "We could not prepare your form. Your answers are still here. Please try again.");
     } finally { inFlight.current = false; setBusy(false); }
   }
 
@@ -77,12 +93,12 @@ export function NativeAdmissionsForm({ kind, available }: { kind: FormKind; avai
               const autocomplete = field.id === "Field4" ? "email" : field.id === "Field323" ? "name" : (field.id === "Field8" || (kind === "ordering" && field.id === "Field326")) ? "tel" : "off";
               return <div key={field.id} className="mb-6">
                 <label htmlFor={id} className="block font-medium text-slate-900">{field.label}{field.required && <span aria-hidden="true"> *</span>}</label>
-                {field.type === "textarea" ? <><textarea className={inputClass} id={id} name={field.id} rows={4} maxLength={MAX_TEXT_LENGTH} placeholder={field.placeholder} aria-describedby={`${id}-limit`} /><p id={`${id}-limit`} className="mt-1 text-xs text-slate-600">Up to 10,000 characters.</p></> : <input className={inputClass} id={id} name={field.id} type={field.type} required={field.required} maxLength={field.maxLength ?? undefined} placeholder={field.placeholder} autoComplete={autocomplete} />}
+                {field.type === "textarea" ? <><textarea className={inputClass} id={id} name={field.id} rows={4} readOnly={uncertain} maxLength={MAX_TEXT_LENGTH} placeholder={field.placeholder} aria-describedby={`${id}-limit`} /><p id={`${id}-limit`} className="mt-1 text-xs text-slate-600">Up to 10,000 characters.</p></> : <input className={inputClass} id={id} name={field.id} type={field.type} readOnly={uncertain} required={field.required} maxLength={field.maxLength ?? undefined} placeholder={field.placeholder} autoComplete={autocomplete} />}
               </div>;
             })}
             <div hidden aria-hidden="true"><label htmlFor={`sos-${kind}-website`}>Website</label><input id={`sos-${kind}-website`} name="website" tabIndex={-1} autoComplete="off" /></div>
             <p className="mb-5 text-sm text-slate-600">We use this information to respond to your request. <Link href="/privacy-policy/" className="underline">Privacy policy</Link></p>
-            <button type="submit" className="rounded-md bg-navy px-6 py-3 font-semibold text-white focus:outline-none focus:ring-2 focus:ring-blue-600 focus:ring-offset-2 disabled:opacity-60">{busy ? "Saving..." : kind === "ordering" ? "Continue to payment" : "Submit information"}</button>
+            <button type="submit" className="rounded-md bg-navy px-6 py-3 font-semibold text-white focus:outline-none focus:ring-2 focus:ring-blue-600 focus:ring-offset-2 disabled:opacity-60">{busy ? "Saving..." : uncertain ? "Retry submission" : kind === "ordering" ? "Continue to payment" : "Submit information"}</button>
           </fieldset>
           {error && <div className="mt-4 rounded-md bg-red-50 p-4 text-red-900"><p ref={errorRef} tabIndex={-1} role="alert">{error}</p><a className="mt-2 inline-block underline" href={existing}>Use our existing form</a></div>}
           <noscript><p className="mt-4">Please enable JavaScript or <a href={existing}>use the existing form</a>.</p></noscript>

@@ -9,10 +9,10 @@ export async function POST(request: Request) {
   try {
     if (!formsEnabled()) return Response.json({ error: "This form is temporarily unavailable. Please use the existing form linked below." }, { status: 503, headers });
     checkOrigin(request, process.env.NATIVE_FORMS_ORIGIN!);
-    const submission = validateSubmission(await readLimitedJson(request));
     // Vercel sets this header. Do not trust arbitrary forwarded-for headers.
     const forwarded = process.env.VERCEL ? request.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim() : "";
     if (process.env.NODE_ENV === "production" && (!process.env.VERCEL || !forwarded || !isIP(forwarded))) throw new FormError("This form is temporarily unavailable. Please use our existing form.", 503);
+    const submission = validateSubmission(await readLimitedJson(request));
     const id = await saveSubmission(submission, forwarded && isIP(forwarded) ? forwarded : "local-development");
     return Response.json({ id, next: submission.kind === "ordering" ? "/payment/" : null }, { status: 200, headers });
   } catch (error) {

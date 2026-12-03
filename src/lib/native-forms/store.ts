@@ -16,6 +16,9 @@ export function getPool() {
 }
 
 export function formsEnabled() {
+  // Production collection is allowed only after the notification policy and
+  // transport are explicitly configured; local tests never enable real mail.
+  if (process.env.NODE_ENV === "production" && (!process.env.VERCEL || process.env.NATIVE_FORMS_DELIVERY_ENABLED !== "true" || process.env.NATIVE_FORMS_NOTIFICATION_TRIGGER !== "submission")) return false;
   if (process.env.NATIVE_FORMS_ENABLED !== "true" || !["NATIVE_FORMS_DATABASE_URL", "NATIVE_FORMS_ORIGIN", "NATIVE_FORMS_SMTP_HOST", "NATIVE_FORMS_SMTP_USER", "NATIVE_FORMS_SMTP_PASSWORD", "NATIVE_FORMS_MAIL_FROM"].every(k => Boolean(process.env[k]))) return false;
   if ((process.env.NATIVE_FORMS_RATE_SECRET?.length ?? 0) < 32 || (process.env.NATIVE_FORMS_WORKER_SECRET?.length ?? 0) < 32) return false;
   if (![465, 587].includes(Number(process.env.NATIVE_FORMS_SMTP_PORT || 587))) return false;
@@ -28,19 +31,24 @@ export function formsEnabled() {
 }
 
 export async function saveSubmission(submission: Submission, ip: string) {
-  const client = await getPool().connect();
   const digest = createHash("sha256").update(JSON.stringify({ kind: submission.kind, fields: submission.fields })).digest("hex");
   const bucket = createHmac("sha256", process.env.NATIVE_FORMS_RATE_SECRET!).update(ip || "unknown").digest("hex");
+  const client = await getPool().connect();
   try {
-    await client.query("BEGIN");
+    // Rate attempts commit independently, including failed/conflicting saves.
     const rate = await client.query(`INSERT INTO native_form_rate_limits (bucket, window_start, attempts)
       VALUES ($1, date_bin('15 minutes', now(), '2026-01-01'::timestamptz), 1)
       ON CONFLICT (bucket, window_start) DO UPDATE SET attempts = native_form_rate_limits.attempts + 1
       RETURNING attempts`, [bucket]);
     if (rate.rows[0].attempts > 8) {
-      await client.query("COMMIT");
+      // A bounded recovery allowance can confirm a previously committed request.
+      if (rate.rows[0].attempts <= 16) {
+        const existing = await client.query("SELECT payload_hash FROM native_form_submissions WHERE id = $1", [submission.id]);
+        if (existing.rows[0]?.payload_hash === digest) return submission.id;
+      }
       throw new FormError("Too many attempts. Please try again in 15 minutes.", 429);
     }
+    await client.query("BEGIN");
     const saved = await client.query(`INSERT INTO native_form_submissions (id, kind, fields, payload_hash)
       VALUES ($1, $2, $3::jsonb, $4) ON CONFLICT (id) DO NOTHING RETURNING id`, [submission.id, submission.kind, JSON.stringify(submission.fields), digest]);
     if (saved.rowCount === 0) {

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { after, test } from "node:test";
 import { checkOrigin, FormError, MAX_BODY_BYTES, readLimitedJson, validateSubmission } from "../src/lib/native-forms/validation";
 import { forms } from "../src/lib/native-forms/fields";
-import { getPool, saveSubmission } from "../src/lib/native-forms/store";
+import { formsEnabled, getPool, saveSubmission } from "../src/lib/native-forms/store";
 import { deliverNotifications, notificationText } from "../src/lib/native-forms/notifications";
 
 const valid = () => ({ kind: "ordering", id: randomUUID(), website: "", fields: { Field1: "Test educational goals", Field4: "test@example.invalid", Field326: "+1 202 555 0100", Field323: "Test Applicant", Field321: "" } });
@@ -150,3 +150,70 @@ test("notification route rejects unauthorized requests and fails closed when del
     for (const key of keys) { if (original[key] === undefined) delete process.env[key]; else process.env[key] = original[key]; }
   }
 });
+
+
+test("production collection requires Vercel, delivery and submission trigger", () => {
+  const config: Record<string, string> = { NODE_ENV: "production", VERCEL: "1", NATIVE_FORMS_ENABLED: "true", NATIVE_FORMS_DELIVERY_ENABLED: "true", NATIVE_FORMS_NOTIFICATION_TRIGGER: "submission", NATIVE_FORMS_DATABASE_URL: "postgresql://test@127.0.0.1:55439/native_forms_test", NATIVE_FORMS_ORIGIN: "https://example.invalid", NATIVE_FORMS_SMTP_HOST: "smtp.example.invalid", NATIVE_FORMS_SMTP_USER: "test", NATIVE_FORMS_SMTP_PASSWORD: "test", NATIVE_FORMS_MAIL_FROM: "test@example.invalid", NATIVE_FORMS_RATE_SECRET: "r".repeat(32), NATIVE_FORMS_WORKER_SECRET: "w".repeat(32), NATIVE_FORMS_SMTP_PORT: "587" };
+  const original = Object.fromEntries(Object.keys(config).map(k => [k, process.env[k]]));
+  try {
+    Object.assign(process.env, config); assert.equal(formsEnabled(), true);
+    for (const key of ["VERCEL", "NATIVE_FORMS_DELIVERY_ENABLED", "NATIVE_FORMS_NOTIFICATION_TRIGGER"]) {
+      delete process.env[key]; assert.equal(formsEnabled(), false, key); process.env[key] = config[key];
+    }
+    process.env.NATIVE_FORMS_DELIVERY_ENABLED = "false"; assert.equal(formsEnabled(), false);
+    process.env.NATIVE_FORMS_DELIVERY_ENABLED = "true"; process.env.NATIVE_FORMS_NOTIFICATION_TRIGGER = "scheduled"; assert.equal(formsEnabled(), false);
+  } finally { for (const key of Object.keys(config)) { if (original[key] === undefined) delete process.env[key]; else process.env[key] = original[key]; } }
+});
+
+if (databaseUrl) {
+  test("production rejects missing or invalid trusted IP before database writes", async () => {
+    const config: Record<string, string> = { NODE_ENV: "production", VERCEL: "1", NATIVE_FORMS_ENABLED: "true", NATIVE_FORMS_DELIVERY_ENABLED: "true", NATIVE_FORMS_NOTIFICATION_TRIGGER: "submission", NATIVE_FORMS_ORIGIN: "https://example.invalid", NATIVE_FORMS_SMTP_HOST: "smtp.example.invalid", NATIVE_FORMS_SMTP_USER: "test", NATIVE_FORMS_SMTP_PASSWORD: "test", NATIVE_FORMS_MAIL_FROM: "test@example.invalid", NATIVE_FORMS_WORKER_SECRET: "w".repeat(32), NATIVE_FORMS_SMTP_PORT: "587" };
+    const original = Object.fromEntries(Object.keys(config).map(k => [k, process.env[k]]));
+    try {
+      Object.assign(process.env, config); const { POST } = await import("../src/app/api/native-forms/route");
+      const rateBefore = await getPool().query("SELECT COALESCE(sum(attempts), 0)::int AS n FROM native_form_rate_limits");
+      for (const forwarded of [undefined, "invalid-ip", "999.999.999.999"]) {
+        const input = valid(); const headers: Record<string, string> = { origin: config.NATIVE_FORMS_ORIGIN, "content-type": "application/json", "x-forwarded-for": "192.0.2.1" }; if (forwarded) headers["x-vercel-forwarded-for"] = forwarded;
+        const response = await POST(new Request("https://example.invalid/api/native-forms/", { method: "POST", headers, body: JSON.stringify(input) }));
+        assert.equal(response.status, 503); assert.equal((await getPool().query("SELECT id FROM native_form_submissions WHERE id=$1", [input.id])).rowCount, 0);
+      }
+      assert.equal((await getPool().query("SELECT COALESCE(sum(attempts), 0)::int AS n FROM native_form_rate_limits")).rows[0].n, rateBefore.rows[0].n);
+    } finally { for (const key of Object.keys(config)) { if (original[key] === undefined) delete process.env[key]; else process.env[key] = original[key]; } }
+  });
+
+  test("committed exact retries have bounded recovery allowance; new IDs do not", async () => {
+    const ip = `retry-${randomUUID()}`; const submission = validateSubmission(valid());
+    for (let i = 1; i <= 16; i++) assert.equal(await saveSubmission(submission, ip), submission.id, `attempt ${i}`);
+    await assert.rejects(saveSubmission(submission, ip), (e: unknown) => e instanceof FormError && e.status === 429);
+    const otherIp = `new-${randomUUID()}`; for (let i = 0; i < 8; i++) await saveSubmission(validateSubmission(valid()), otherIp);
+    const newSubmission = validateSubmission(valid()); await assert.rejects(saveSubmission(newSubmission, otherIp), (e: unknown) => e instanceof FormError && e.status === 429);
+    assert.equal((await getPool().query("SELECT id FROM native_form_submissions WHERE id=$1", [newSubmission.id])).rowCount, 0);
+  });
+
+  test("conflicting retries consume the rate budget", async () => {
+    const ip = `conflict-${randomUUID()}`; const submission = validateSubmission(valid()); await saveSubmission(submission, ip);
+    const changed = { ...submission, fields: { ...submission.fields, Field323: "Changed Test" } };
+    for (let i = 0; i < 7; i++) await assert.rejects(saveSubmission(changed, ip), (e: unknown) => e instanceof FormError && e.status === 409);
+    await assert.rejects(saveSubmission(validateSubmission(valid()), ip), (e: unknown) => e instanceof FormError && e.status === 429);
+  });
+
+  test("invalid SMTP port does not claim jobs or consume attempts", async () => {
+    await getPool().query("TRUNCATE native_form_notifications, native_form_submissions, native_form_rate_limits");
+    const submission = validateSubmission(valid()); await saveSubmission(submission, `port-${randomUUID()}`); const old = process.env.NATIVE_FORMS_SMTP_PORT;
+    try {
+      process.env.NATIVE_FORMS_SMTP_PORT = "2525"; let called = false;
+      await assert.rejects(deliverNotifications(async () => { called = true; return true; }), /Unsupported mail configuration/); assert.equal(called, false);
+      const rows = await getPool().query("SELECT attempts, lease_token, lease_until FROM native_form_notifications WHERE submission_id=$1", [submission.id]);
+      assert.equal(rows.rowCount, 2); for (const row of rows.rows) { assert.equal(row.attempts, 0); assert.equal(row.lease_token, null); assert.equal(row.lease_until, null); }
+    } finally { if (old === undefined) delete process.env.NATIVE_FORMS_SMTP_PORT; else process.env.NATIVE_FORMS_SMTP_PORT = old; }
+  });
+
+  test("accepted mail with replaced lease reports unrecorded acceptance", async () => {
+    await getPool().query("TRUNCATE native_form_notifications, native_form_submissions, native_form_rate_limits");
+    const submission = validateSubmission(valid()); await saveSubmission(submission, `lease-${randomUUID()}`);
+    const result = await deliverNotifications(async recipient => { await getPool().query("UPDATE native_form_notifications SET lease_token=$1 WHERE submission_id=$2 AND recipient=$3", [randomUUID(), submission.id, recipient]); return true; });
+    assert.equal(result.processed, 2); assert.equal(result.acceptedByMailServer, 2); assert.equal(result.acceptedWithoutRecordedLease, 2);
+    const rows = await getPool().query("SELECT sent_at, attempts FROM native_form_notifications WHERE submission_id=$1", [submission.id]);
+    for (const row of rows.rows) { assert.equal(row.sent_at, null); assert.equal(row.attempts, 1); }
+  });
+}

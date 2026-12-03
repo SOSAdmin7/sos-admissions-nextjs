@@ -10,6 +10,8 @@ export function notificationText(kind: FormKind, id: string, fields: Record<stri
 // The injected sender is for local transport tests, never selected by an HTTP input.
 export async function deliverNotifications(sender?: (to: string, subject: string, text: string) => Promise<boolean>) {
   const pool = getPool();
+  const port = Number(process.env.NATIVE_FORMS_SMTP_PORT || 587);
+  if (![465, 587].includes(port)) throw new Error("Unsupported mail configuration");
   const lease = randomUUID();
   const jobs = await pool.query(`WITH due AS (
     SELECT submission_id, recipient FROM native_form_notifications
@@ -20,8 +22,6 @@ export async function deliverNotifications(sender?: (to: string, subject: string
       lease_token = $1, attempts = n.attempts + 1
     FROM due WHERE n.submission_id = due.submission_id AND n.recipient = due.recipient
     RETURNING n.submission_id, n.recipient, n.attempts`, [lease]);
-  const port = Number(process.env.NATIVE_FORMS_SMTP_PORT || 587);
-  if (![465, 587].includes(port)) throw new Error("Unsupported mail configuration");
   const transport = sender ? undefined : nodemailer.createTransport({
     host: process.env.NATIVE_FORMS_SMTP_HOST, port, secure: port === 465, requireTLS: true,
     auth: { user: process.env.NATIVE_FORMS_SMTP_USER, pass: process.env.NATIVE_FORMS_SMTP_PASSWORD },
@@ -29,30 +29,32 @@ export async function deliverNotifications(sender?: (to: string, subject: string
     disableFileAccess: true, disableUrlAccess: true,
   });
   let sent = 0;
+  let unrecorded = 0;
   try {
     await Promise.all(jobs.rows.map(async job => {
-    try {
-      const result = await pool.query("SELECT kind, fields FROM native_form_submissions WHERE id = $1", [job.submission_id]);
-      const entry = result.rows[0];
-      if (!entry) throw new Error("Missing submission");
-      const subject = `SOS Admissions: ${entry.kind === "ordering" ? "new customer information" : "onboarding information"}`;
-      const text = notificationText(entry.kind, job.submission_id, entry.fields);
-      const accepted = sender ? await sender(job.recipient, subject, text) : (await transport!.sendMail({ from: process.env.NATIVE_FORMS_MAIL_FROM, to: job.recipient, subject, text })).accepted?.some(value => value.toLowerCase() === job.recipient);
-      if (!accepted) throw new Error("Recipient not accepted");
-      await pool.query(`UPDATE native_form_notifications SET sent_at = now(), lease_until = NULL
-        WHERE submission_id = $1 AND recipient = $2 AND lease_token = $3`, [job.submission_id, job.recipient, lease]);
-      sent++;
-    } catch {
-      // Persist the retry without logging message bodies or SMTP credentials.
-      await pool.query(`UPDATE native_form_notifications SET lease_until = NULL,
-        next_attempt_at = now() + least(power(2, attempts), 360)::integer * interval '1 minute'
-        WHERE submission_id = $1 AND recipient = $2 AND lease_token = $3`, [job.submission_id, job.recipient, lease]);
-    }
+      try {
+        const result = await pool.query("SELECT kind, fields FROM native_form_submissions WHERE id = $1", [job.submission_id]);
+        const entry = result.rows[0];
+        if (!entry) throw new Error("Missing submission");
+        const subject = `SOS Admissions: ${entry.kind === "ordering" ? "new customer information" : "onboarding information"}`;
+        const text = notificationText(entry.kind, job.submission_id, entry.fields);
+        const accepted = sender ? await sender(job.recipient, subject, text) : (await transport!.sendMail({ from: process.env.NATIVE_FORMS_MAIL_FROM, to: job.recipient, subject, text })).accepted?.some(value => value.toLowerCase() === job.recipient);
+        if (!accepted) throw new Error("Recipient not accepted");
+        const recorded = await pool.query(`UPDATE native_form_notifications SET sent_at = now(), lease_until = NULL
+          WHERE submission_id = $1 AND recipient = $2 AND lease_token = $3`, [job.submission_id, job.recipient, lease]);
+        sent++;
+        if (recorded.rowCount !== 1) unrecorded++;
+      } catch {
+        // Persist the retry without logging message bodies or SMTP credentials.
+        await pool.query(`UPDATE native_form_notifications SET lease_until = NULL,
+          next_attempt_at = now() + least(power(2, attempts), 360)::integer * interval '1 minute'
+          WHERE submission_id = $1 AND recipient = $2 AND lease_token = $3`, [job.submission_id, job.recipient, lease]);
+      }
     }));
   } finally {
     transport?.close();
   }
   await pool.query("DELETE FROM native_form_rate_limits WHERE window_start < now() - interval '1 day'");
   const failed = await pool.query("SELECT count(*)::integer AS count FROM native_form_notifications WHERE sent_at IS NULL AND attempts >= 10");
-  return { processed: jobs.rowCount, acceptedByMailServer: sent, exhausted: failed.rows[0].count };
+  return { processed: jobs.rowCount, acceptedByMailServer: sent, acceptedWithoutRecordedLease: unrecorded, exhausted: failed.rows[0].count };
 }

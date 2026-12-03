@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { forms, type FormKind } from "@/lib/native-forms/fields";
 import { MAX_TEXT_LENGTH } from "@/lib/native-forms/validation";
@@ -11,6 +11,8 @@ export function NativeAdmissionsForm({ kind, available }: { kind: FormKind; avai
   const errorRef = useRef<HTMLParagraphElement>(null);
   const successRef = useRef<HTMLDivElement>(null);
   const inFlight = useRef(false);
+  const [hydrated, setHydrated] = useState(false);
+  useEffect(() => setHydrated(true), []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [complete, setComplete] = useState(false);
@@ -39,11 +41,14 @@ export function NativeAdmissionsForm({ kind, available }: { kind: FormKind; avai
       const w = window as unknown as { dataLayer?: unknown[] };
       let leaving = false;
       const leave = () => { if (kind === "ordering" && !leaving) { leaving = true; window.location.assign("/payment/"); } };
-      if (["sosadmissions.com", "www.sosadmissions.com"].includes(window.location.hostname)) {
-        w.dataLayer = w.dataLayer || [];
-        w.dataLayer.push({ event: "sos_native_form_submitted", form_name: kind, eventCallback: leave, eventTimeout: 1500 });
-      }
+      // Saving and navigation must survive a third-party tracking failure.
       if (kind === "ordering") window.setTimeout(leave, 1600);
+      try {
+        if (["sosadmissions.com", "www.sosadmissions.com"].includes(window.location.hostname)) {
+          w.dataLayer = w.dataLayer || [];
+          w.dataLayer.push({ event: "sos_native_form_submitted", form_name: kind, eventCallback: leave, eventTimeout: 1500 });
+        }
+      } catch { /* The saved submission remains successful if tracking fails. */ }
       window.setTimeout(() => successRef.current?.focus(), 0);
     } catch (failure) {
       setError(failure instanceof Error && failure.name === "Error" ? failure.message : "We could not confirm your submission. Your answers are still here. Please try again.");
@@ -56,15 +61,16 @@ export function NativeAdmissionsForm({ kind, available }: { kind: FormKind; avai
     <section className="bg-slate-50 px-4 py-8 sm:px-6">
       <div className="mx-auto max-w-3xl rounded-xl border border-slate-200 bg-white p-5 sm:p-8">
         {!available && <p role="status" className="mb-5 rounded-md bg-amber-50 p-4">This form is temporarily unavailable. Please <a className="font-semibold underline" href={existing}>use our existing form</a>.</p>}
+        {!hydrated && available && <p className="mb-5 text-sm">You can also <a className="underline" href={existing}>use our existing form</a>.</p>}
         {complete && <div ref={successRef} tabIndex={-1} role="status" className="rounded-md bg-green-50 p-5 text-green-900">
           <h2 className="text-xl font-bold">{kind === "ordering" ? "Your information has been saved" : "Form completed"}</h2>
           <p className="mt-2">{kind === "ordering" ? "Continue to the secure payment page to complete your purchase." : "Thank you. We have received your information."}</p>
           {kind === "ordering" && <Link href="/payment/" className="mt-3 inline-block font-semibold underline">Continue to payment</Link>}
         </div>}
-        <form id={`sos-${kind}-form`} onSubmit={submit} hidden={complete} aria-busy={busy}>
+        <form id={`sos-${kind}-form`} method="post" action="/api/native-forms/" onSubmit={submit} hidden={complete} aria-busy={busy}>
           <p className="mb-5 text-sm text-slate-600">Fields marked with * are required.</p>
           {spec.sectionHeading && <h2 className="mb-5 text-xl font-semibold text-navy">{spec.sectionHeading}</h2>}
-          <fieldset disabled={busy || !available}>
+          <fieldset disabled={busy || !available || !hydrated}>
             <legend className="sr-only">{spec.title}</legend>
             {spec.fields.map(field => {
               const id = `sos-${kind}-${field.id}`;
@@ -78,7 +84,7 @@ export function NativeAdmissionsForm({ kind, available }: { kind: FormKind; avai
             <p className="mb-5 text-sm text-slate-600">We use this information to respond to your request. <Link href="/privacy-policy/" className="underline">Privacy policy</Link></p>
             <button type="submit" className="rounded-md bg-navy px-6 py-3 font-semibold text-white focus:outline-none focus:ring-2 focus:ring-blue-600 focus:ring-offset-2 disabled:opacity-60">{busy ? "Saving..." : kind === "ordering" ? "Continue to payment" : "Submit information"}</button>
           </fieldset>
-          {error && <p ref={errorRef} tabIndex={-1} role="alert" className="mt-4 rounded-md bg-red-50 p-4 text-red-900">{error}</p>}
+          {error && <div className="mt-4 rounded-md bg-red-50 p-4 text-red-900"><p ref={errorRef} tabIndex={-1} role="alert">{error}</p><a className="mt-2 inline-block underline" href={existing}>Use our existing form</a></div>}
           <noscript><p className="mt-4">Please enable JavaScript or <a href={existing}>use the existing form</a>.</p></noscript>
         </form>
       </div>

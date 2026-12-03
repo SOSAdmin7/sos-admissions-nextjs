@@ -1,0 +1,86 @@
+"use client";
+
+import { useRef, useState, type FormEvent } from "react";
+import Link from "next/link";
+import { forms, type FormKind } from "@/lib/native-forms/fields";
+import { MAX_TEXT_LENGTH } from "@/lib/native-forms/validation";
+
+export function NativeAdmissionsForm({ kind, available }: { kind: FormKind; available: boolean }) {
+  const spec = forms[kind];
+  const attempt = useRef({ serialized: "", id: "" });
+  const errorRef = useRef<HTMLParagraphElement>(null);
+  const successRef = useRef<HTMLDivElement>(null);
+  const inFlight = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [complete, setComplete] = useState(false);
+  const existing = kind === "ordering" ? "/purchase/" : "/info-form/";
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (inFlight.current || complete) return;
+    inFlight.current = true;
+    setBusy(true); setError("");
+    const data = new FormData(event.currentTarget);
+    const fields = Object.fromEntries(spec.fields.map(field => [field.id, String(data.get(field.id) ?? "")]));
+    const serialized = JSON.stringify(fields);
+    if (attempt.current.serialized !== serialized) attempt.current = { serialized, id: crypto.randomUUID() };
+    try {
+      const response = await fetch("/api/native-forms/", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ kind, id: attempt.current.id, fields, website: data.get("website") ?? "" }),
+        signal: AbortSignal.timeout(20000),
+      });
+      const result = await response.json();
+      if (!response.ok || result.id !== attempt.current.id) throw new Error(result.error || "We could not save your information. Please try again.");
+      setComplete(true);
+      // Form values stay in the form DOM for an explicitly configured,
+      // consent-aware Ads tag. No personal information enters dataLayer.
+      const w = window as unknown as { dataLayer?: unknown[] };
+      const leave = () => { if (kind === "ordering") window.location.assign("/payment/"); };
+      if (["sosadmissions.com", "www.sosadmissions.com"].includes(window.location.hostname)) {
+        w.dataLayer = w.dataLayer || [];
+        w.dataLayer.push({ event: "sos_native_form_submitted", form_name: kind, eventCallback: leave, eventTimeout: 1500 });
+      }
+      if (kind === "ordering") window.setTimeout(leave, 1600);
+      window.setTimeout(() => successRef.current?.focus(), 0);
+    } catch (failure) {
+      setError(failure instanceof Error && failure.name !== "TimeoutError" ? failure.message : "We could not confirm your submission. Your answers are still here. Please try again.");
+      window.setTimeout(() => errorRef.current?.focus(), 0);
+    } finally { inFlight.current = false; setBusy(false); }
+  }
+
+  const inputClass = "mt-2 block w-full rounded-md border border-slate-400 bg-white px-3 py-3 text-slate-900 focus:border-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-700 disabled:bg-slate-100";
+  return (
+    <section className="bg-slate-50 px-4 py-8 sm:px-6">
+      <div className="mx-auto max-w-3xl rounded-xl border border-slate-200 bg-white p-5 sm:p-8">
+        {!available && <p role="status" className="mb-5 rounded-md bg-amber-50 p-4">This form is temporarily unavailable. Please <a className="font-semibold underline" href={existing}>use our existing form</a>.</p>}
+        {complete && <div ref={successRef} tabIndex={-1} role="status" className="rounded-md bg-green-50 p-5 text-green-900">
+          <h2 className="text-xl font-bold">{kind === "ordering" ? "Your information has been saved" : "Form completed"}</h2>
+          <p className="mt-2">{kind === "ordering" ? "Continue to the secure payment page to complete your purchase." : "Thank you. We have received your information."}</p>
+          {kind === "ordering" && <Link href="/payment/" className="mt-3 inline-block font-semibold underline">Continue to payment</Link>}
+        </div>}
+        <form id={`sos-${kind}-form`} onSubmit={submit} hidden={complete} aria-busy={busy}>
+          <p className="mb-5 text-sm text-slate-600">Fields marked with * are required.</p>
+          {spec.sectionHeading && <h2 className="mb-5 text-xl font-semibold text-navy">{spec.sectionHeading}</h2>}
+          <fieldset disabled={busy || !available}>
+            <legend className="sr-only">{spec.title}</legend>
+            {spec.fields.map(field => {
+              const id = `sos-${kind}-${field.id}`;
+              const autocomplete = field.id === "Field4" ? "email" : field.id === "Field323" ? "name" : (field.id === "Field8" || (kind === "ordering" && field.id === "Field326")) ? "tel" : "off";
+              return <div key={field.id} className="mb-6">
+                <label htmlFor={id} className="block font-medium text-slate-900">{field.label}{field.required && <span aria-hidden="true"> *</span>}</label>
+                {field.type === "textarea" ? <><textarea className={inputClass} id={id} name={field.id} rows={4} maxLength={MAX_TEXT_LENGTH} placeholder={field.placeholder} aria-describedby={`${id}-limit`} /><p id={`${id}-limit`} className="mt-1 text-xs text-slate-600">Up to 10,000 characters.</p></> : <input className={inputClass} id={id} name={field.id} type={field.type} required={field.required} maxLength={field.maxLength ?? undefined} placeholder={field.placeholder} autoComplete={autocomplete} />}
+              </div>;
+            })}
+            <div hidden aria-hidden="true"><label htmlFor={`sos-${kind}-website`}>Website</label><input id={`sos-${kind}-website`} name="website" tabIndex={-1} autoComplete="off" /></div>
+            <p className="mb-5 text-sm text-slate-600">We use this information to respond to your request. <Link href="/privacy-policy/" className="underline">Privacy policy</Link></p>
+            <button type="submit" className="rounded-md bg-navy px-6 py-3 font-semibold text-white focus:outline-none focus:ring-2 focus:ring-blue-600 focus:ring-offset-2 disabled:opacity-60">{busy ? "Saving..." : kind === "ordering" ? "Continue to payment" : "Submit information"}</button>
+          </fieldset>
+          {error && <p ref={errorRef} tabIndex={-1} role="alert" className="mt-4 rounded-md bg-red-50 p-4 text-red-900">{error}</p>}
+          <noscript><p className="mt-4">Please enable JavaScript or <a href={existing}>use the existing form</a>.</p></noscript>
+        </form>
+      </div>
+    </section>
+  );
+}

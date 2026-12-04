@@ -23,24 +23,38 @@ export function createGmailSender(config: { clientId: string; clientSecret: stri
 
   return async (to: string, subject: string, text: string) => {
     if (!staffRecipients.has(to)) return false;
-    const { token } = await oauth.getAccessToken();
-    if (!token) return false;
-    const { message } = await mime.sendMail({ from: senderAddress, to, subject, text });
-    if (!Buffer.isBuffer(message)) return false;
-    // Keep the credential refresh separate from the send. The outbox owns retries.
+    let authorization: string;
+    let body: string;
+    try {
+      const { token } = await oauth.getAccessToken();
+      if (!token) return false;
+      const { message } = await mime.sendMail({ from: senderAddress, to, subject, text });
+      if (!Buffer.isBuffer(message)) return false;
+      authorization = `Bearer ${token}`;
+      body = JSON.stringify({ raw: message.toString("base64url") });
+    } catch {
+      // The request to send mail has not started. It is safe to retry.
+      return false;
+    }
+
+    // The outbox owns retries. An unconfirmed POST must remain held.
     const response = await fetch(sendEndpoint, {
       method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ raw: message.toString("base64url") }),
+      headers: { Authorization: authorization, "Content-Type": "application/json" },
+      body,
       signal: AbortSignal.timeout(requestTimeout),
       redirect: "error",
     });
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined);
-      return false;
+      if (response.status >= 400 && response.status < 500) return false;
+      throw new Error("Gmail acceptance is unknown");
     }
     const result: unknown = await response.json().catch(() => undefined);
-    return Boolean(result && typeof result === "object" && "id" in result &&
-      typeof result.id === "string" && result.id.trim());
+    if (!result || typeof result !== "object" || !("id" in result) ||
+        typeof result.id !== "string" || !result.id.trim()) {
+      throw new Error("Gmail acceptance is unknown");
+    }
+    return true;
   };
 }

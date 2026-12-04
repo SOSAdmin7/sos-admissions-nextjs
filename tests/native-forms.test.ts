@@ -49,7 +49,7 @@ function readSyntheticMail(input: string | URL | Request, options?: RequestInit)
   return message;
 }
 
-test("Gmail sends fixed-sender MIME once per call and reports synthetic API rejection", async () => {
+test("Gmail sends fixed-sender MIME once and distinguishes rejection from an unknown outcome", async () => {
   let calls = 0;
   const restore = stubGmail(async (input, options) => {
     calls++;
@@ -57,9 +57,11 @@ test("Gmail sends fixed-sender MIME once per call and reports synthetic API reje
     assert.match(message, /^To: joseph\.ingam@sosadmissions\.com\r$/m);
     assert.match(message, /^Subject: Test subject\r$/m);
     assert.match(message, /\r\n\r\nTest body\r\n$/);
-    if (calls === 3) return Response.json({ id: "" });
-    if (calls === 4) throw new DOMException("Synthetic timeout", "TimeoutError");
-    return Response.json({ id: "synthetic-message" }, { status: calls === 1 ? 200 : 503 });
+    if (calls === 2) return Response.json({ error: "Synthetic rejection" }, { status: 429 });
+    if (calls === 3) return Response.json({ error: "Synthetic server error" }, { status: 503 });
+    if (calls === 4) return Response.json({ id: "" });
+    if (calls === 5) throw new DOMException("Synthetic timeout", "TimeoutError");
+    return Response.json({ id: "synthetic-message" });
   });
   try {
     const send = createGmailSender({ clientId: gmailConfig.NATIVE_FORMS_GOOGLE_CLIENT_ID, clientSecret: gmailConfig.NATIVE_FORMS_GOOGLE_CLIENT_SECRET, refreshToken: gmailConfig.NATIVE_FORMS_GOOGLE_REFRESH_TOKEN });
@@ -67,9 +69,12 @@ test("Gmail sends fixed-sender MIME once per call and reports synthetic API reje
     assert.equal(calls, 0);
     assert.equal(await send("joseph.ingam@sosadmissions.com", "Test subject", "Test body"), true);
     assert.equal(await send("joseph.ingam@sosadmissions.com", "Test subject", "Test body"), false);
-    assert.equal(await send("joseph.ingam@sosadmissions.com", "Test subject", "Test body"), false);
+    await assert.rejects(send("joseph.ingam@sosadmissions.com", "Test subject", "Test body"), /acceptance is unknown/);
+    await assert.rejects(send("joseph.ingam@sosadmissions.com", "Test subject", "Test body"), /acceptance is unknown/);
     await assert.rejects(send("joseph.ingam@sosadmissions.com", "Test subject", "Test body"), { name: "TimeoutError" });
-    assert.equal(calls, 4);
+    OAuth2Client.prototype.getAccessToken = (async () => { throw new Error("Synthetic OAuth failure"); }) as typeof OAuth2Client.prototype.getAccessToken;
+    assert.equal(await send("joseph.ingam@sosadmissions.com", "Test subject", "Test body"), false);
+    assert.equal(calls, 5);
   } finally { restore(); }
 });
 
@@ -229,8 +234,8 @@ if (databaseUrl) {
     };
     await Promise.all([deliverNotifications(fake), deliverNotifications(fake)]);
     assert.equal(called.length, 2);
-    let rows = await getPool().query("SELECT recipient, sent_at, attempts, next_attempt_at > now() AS delayed FROM native_form_notifications ORDER BY recipient");
-    assert.ok(rows.rows[0].sent_at); assert.equal(rows.rows[1].sent_at, null); assert.equal(rows.rows[1].delayed, true);
+    let rows = await getPool().query("SELECT recipient, sent_at, attempts, lease_token, next_attempt_at > now() AS delayed FROM native_form_notifications ORDER BY recipient");
+    assert.ok(rows.rows[0].sent_at); assert.equal(rows.rows[1].sent_at, null); assert.equal(rows.rows[1].delayed, true); assert.equal(rows.rows[1].lease_token, null);
     await getPool().query("UPDATE native_form_notifications SET next_attempt_at = now() WHERE sent_at IS NULL");
     const retried: string[] = [];
     await deliverNotifications(async recipient => { retried.push(recipient); return true; });
@@ -373,17 +378,59 @@ test("delivery can remain enabled while intake is disabled, but hard stop wins",
 });
 
 if (databaseUrl) {
-  test("accepted mail whose sent-at update fails retains lease and reports ambiguity", async () => {
-    await getPool().query("TRUNCATE native_form_notifications, native_form_submissions, native_form_rate_limits");
-    const submission = validateSubmission(valid()); await saveSubmission(submission, `sent-failure-${randomUUID()}`);
-    await getPool().query("ALTER TABLE native_form_notifications ADD CONSTRAINT test_reject_sent_at CHECK (submission_id <> '" + submission.id + "'::uuid OR sent_at IS NULL)");
+  test("accepted and unknown sends remain held after empty runs and expired claims", async () => {
+    const pool = getPool();
+    await pool.query("TRUNCATE native_form_notifications, native_form_submissions, native_form_rate_limits");
+    const submission = validateSubmission(valid());
+    await saveSubmission(submission, `held-${randomUUID()}`);
+    await pool.query("ALTER TABLE native_form_notifications ADD CONSTRAINT test_reject_sent_at CHECK (submission_id <> '" + submission.id + "'::uuid OR sent_at IS NULL)");
+    const config = { ...production, ...gmailConfig, NATIVE_FORMS_DELIVERY_ENABLED: "true",
+      NATIVE_FORMS_NOTIFICATION_TRIGGER: "submission", NATIVE_FORMS_WORKER_SECRET: "w".repeat(32) };
+    const original = Object.fromEntries(Object.keys(config).map(key => [key, process.env[key]]));
+    const request = () => new Request("https://example.invalid/api/native-forms/notifications/", {
+      method: "POST", headers: { authorization: `Bearer ${config.NATIVE_FORMS_WORKER_SECRET}` },
+    });
+    let posts = 0;
+    const restore = stubGmail(async (input, options) => {
+      const message = readSyntheticMail(input, options);
+      posts++;
+      if (/^To: ai@sosadmissions\.com\r$/m.test(message)) return Response.json({ id: "synthetic-accepted" });
+      throw new DOMException("Synthetic timeout", "TimeoutError");
+    });
     try {
-      const result = await deliverNotifications(async () => true);
-      assert.equal(result.processed, 2); assert.equal(result.acceptedByMailServer, 2); assert.equal(result.acceptedWithoutRecordedLease, 2);
-      const rows = await getPool().query("SELECT sent_at, attempts, lease_token, lease_until > now() AS leased FROM native_form_notifications WHERE submission_id=$1", [submission.id]);
-      assert.equal(rows.rowCount, 2); for (const row of rows.rows) { assert.equal(row.sent_at, null); assert.equal(row.attempts, 1); assert.ok(row.lease_token); assert.equal(row.leased, true); }
-      const again = await deliverNotifications(async () => { throw new Error("Leased jobs must not be retried immediately"); }); assert.equal(again.processed, 0);
-    } finally { await getPool().query("ALTER TABLE native_form_notifications DROP CONSTRAINT test_reject_sent_at"); }
+      Object.assign(process.env, config);
+      const failed = await runManualWorker(request());
+      assert.equal(failed.status, 503);
+      const result = await failed.json();
+      assert.equal(result.processed, 2);
+      assert.equal(result.acceptedByMailServer, 1);
+      assert.equal(result.acceptedWithoutRecordedLease, 1);
+      assert.deepEqual(result.acceptedButUnrecorded, [{ submissionId: submission.id, recipient: "ai@sosadmissions.com" }]);
+      assert.deepEqual(result.sendOutcomeUnknown, [{ submissionId: submission.id, recipient: "joseph.ingam@sosadmissions.com" }]);
+      assert.equal((await runManualWorker(request())).status, 200);
+      await pool.query("UPDATE native_form_notifications SET lease_until = now() - interval '1 minute' WHERE submission_id = $1", [submission.id]);
+      const afterExpiry = await runManualWorker(request());
+      assert.equal(afterExpiry.status, 200);
+      assert.equal((await afterExpiry.json()).processed, 0);
+      assert.equal(posts, 2);
+      const held = await pool.query("SELECT sent_at, attempts, lease_token, lease_until < now() AS expired FROM native_form_notifications WHERE submission_id = $1", [submission.id]);
+      assert.equal(held.rowCount, 2);
+      for (const row of held.rows) {
+        assert.equal(row.sent_at, null);
+        assert.equal(row.attempts, 1);
+        assert.ok(row.lease_token);
+        assert.equal(row.expired, true);
+      }
+      const health = await pool.query("SELECT last_status FROM public.native_form_worker_health WHERE id = 1");
+      assert.equal(health.rows[0].last_status, "succeeded");
+    } finally {
+      restore();
+      await pool.query("ALTER TABLE native_form_notifications DROP CONSTRAINT test_reject_sent_at");
+      for (const key of Object.keys(config)) {
+        if (original[key] === undefined) delete process.env[key];
+        else process.env[key] = original[key];
+      }
+    }
   });
 
   test("authenticated worker records failed and successful PostgreSQL heartbeats", async () => {
@@ -405,7 +452,7 @@ if (databaseUrl) {
       const message = readSyntheticMail(input, options);
       return /^To: ai@sosadmissions\.com\r$/m.test(message)
         ? Response.json({ id: "synthetic-message" })
-        : Response.json({ error: "synthetic rejection" }, { status: 503 });
+        : Response.json({ error: "synthetic rejection" }, { status: 429 });
     });
     try {
       Object.assign(process.env, config);

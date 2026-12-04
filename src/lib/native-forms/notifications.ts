@@ -27,6 +27,7 @@ export async function deliverNotifications(sender?: (to: string, subject: string
     FROM due WHERE n.submission_id = due.submission_id AND n.recipient = due.recipient
     RETURNING n.submission_id, n.recipient, n.attempts`, [lease]);
   let sent = 0;
+  let failed = 0;
   const acceptedButUnrecorded: { submissionId: string; recipient: string }[] = [];
   const retryStateUnrecorded: { submissionId: string; recipient: string }[] = [];
   const maintenanceFailures: string[] = [];
@@ -58,6 +59,7 @@ export async function deliverNotifications(sender?: (to: string, subject: string
         // later lease-expiry retry; the provider may already have accepted this mail.
       }
     } catch {
+      failed++;
       // Persist the retry without logging message bodies or provider credentials.
       try {
         const recorded = await pool.query(`UPDATE native_form_notifications SET lease_until = NULL,
@@ -72,5 +74,5 @@ export async function deliverNotifications(sender?: (to: string, subject: string
   let exhausted: number | null = null;
   try { exhausted = (await pool.query("SELECT count(*)::integer AS count FROM native_form_notifications WHERE sent_at IS NULL AND attempts >= 10")).rows[0].count; }
   catch { maintenanceFailures.push("exhausted-job count"); }
-  return { processed: jobs.rowCount, acceptedByMailServer: sent, acceptedWithoutRecordedLease: acceptedButUnrecorded.length, acceptedButUnrecorded, retryStateUnrecorded, maintenanceFailures, exhausted };
+  return { processed: jobs.rowCount, acceptedByMailServer: sent, failed, acceptedWithoutRecordedLease: acceptedButUnrecorded.length, acceptedButUnrecorded, retryStateUnrecorded, maintenanceFailures, exhausted };
 }

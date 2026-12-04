@@ -386,6 +386,57 @@ if (databaseUrl) {
     } finally { await getPool().query("ALTER TABLE native_form_notifications DROP CONSTRAINT test_reject_sent_at"); }
   });
 
+  test("authenticated worker records failed and successful PostgreSQL heartbeats", async () => {
+    const pool = getPool();
+    await pool.query("TRUNCATE native_form_notifications, native_form_submissions, native_form_rate_limits");
+    const older = await pool.query(`UPDATE public.native_form_worker_health
+      SET last_started_at = now() - interval '12 minutes', last_completed_at = now() - interval '11 minutes',
+          last_successful_at = now() - interval '11 minutes', last_status = 'succeeded'
+      WHERE id = 1 RETURNING last_successful_at`);
+    const lastSuccess = older.rows[0].last_successful_at;
+    await saveSubmission(validateSubmission(valid()), `heartbeat-${randomUUID()}`);
+    const config = { ...production, ...gmailConfig, NATIVE_FORMS_DELIVERY_ENABLED: "true",
+      NATIVE_FORMS_NOTIFICATION_TRIGGER: "submission", NATIVE_FORMS_WORKER_SECRET: "w".repeat(32) };
+    const original = Object.fromEntries(Object.keys(config).map(key => [key, process.env[key]]));
+    const request = (allowed: boolean) => new Request("https://example.invalid/api/native-forms/notifications/", {
+      method: "POST", headers: { authorization: `Bearer ${allowed ? config.NATIVE_FORMS_WORKER_SECRET : "wrong"}` },
+    });
+    const restore = stubGmail(async (input, options) => {
+      const message = readSyntheticMail(input, options);
+      return /^To: ai@sosadmissions\.com\r$/m.test(message)
+        ? Response.json({ id: "synthetic-message" })
+        : Response.json({ error: "synthetic rejection" }, { status: 503 });
+    });
+    try {
+      Object.assign(process.env, config);
+      assert.equal((await runManualWorker(request(false))).status, 401);
+      const untouched = (await pool.query("SELECT * FROM public.native_form_worker_health WHERE id = 1")).rows[0];
+      assert.equal(untouched.last_started_at.getTime(), lastSuccess.getTime() - 60_000);
+      const failed = await runManualWorker(request(true));
+      assert.equal(failed.status, 503);
+      assert.equal((await failed.json()).failed, 1);
+      const failure = (await pool.query("SELECT * FROM public.native_form_worker_health WHERE id = 1")).rows[0];
+      assert.equal(failure.last_status, "failed");
+      assert.deepEqual(failure.last_successful_at, lastSuccess);
+      assert.ok(failure.last_started_at > lastSuccess);
+      assert.ok(failure.last_completed_at >= failure.last_started_at);
+
+      const succeeded = await runManualWorker(request(true));
+      assert.equal(succeeded.status, 200);
+      assert.equal((await succeeded.json()).processed, 0);
+      const success = (await pool.query("SELECT * FROM public.native_form_worker_health WHERE id = 1")).rows[0];
+      assert.equal(success.last_status, "succeeded");
+      assert.ok(success.last_completed_at >= failure.last_completed_at);
+      assert.ok(success.last_successful_at >= success.last_completed_at);
+    } finally {
+      restore();
+      for (const key of Object.keys(config)) {
+        if (original[key] === undefined) delete process.env[key];
+        else process.env[key] = original[key];
+      }
+    }
+  });
+
   test("worker drains pending notifications while intake is disabled with synthetic Gmail", async () => {
     await getPool().query("TRUNCATE native_form_notifications, native_form_submissions, native_form_rate_limits");
     const submission = validateSubmission(valid()); await saveSubmission(submission, `drain-${randomUUID()}`);

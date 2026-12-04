@@ -8,12 +8,12 @@ const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 
 function load(file, mocks = {}, globals = {}) {
-  const module = { exports: {} };
+  const testModule = { exports: {} };
   const js = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2020 },
   }).outputText;
-  vm.runInNewContext(js, { module, exports: module.exports, require: n => mocks[n] || require(n), URLSearchParams, ...globals }, { filename: file });
-  return module.exports;
+  vm.runInNewContext(js, { module: testModule, exports: testModule.exports, require: n => mocks[n] || require(n), URLSearchParams, ...globals }, { filename: file });
+  return testModule.exports;
 }
 function scenario(hostname = 'sosadmissions.com') {
   let pathname = '/';

@@ -38,7 +38,7 @@ export function formsEnabled() {
 }
 
 export async function saveSubmission(submission: Submission, ip: string) {
-  const digest = createHash("sha256").update(JSON.stringify({ kind: submission.kind, fields: submission.fields })).digest("hex");
+  const digest = createHash("sha256").update(JSON.stringify({ kind: submission.kind, fields: submission.fields, measurementConsent: submission.measurementConsent })).digest("hex");
   const bucket = createHmac("sha256", process.env.NATIVE_FORMS_RATE_SECRET!).update(ip || "unknown").digest("hex");
   const client = await getPool().connect();
   try {
@@ -56,8 +56,8 @@ export async function saveSubmission(submission: Submission, ip: string) {
       throw new FormError("Too many attempts. Please try again in 15 minutes.", 429);
     }
     await client.query("BEGIN");
-    const saved = await client.query(`INSERT INTO native_form_submissions (id, kind, fields, payload_hash)
-      VALUES ($1, $2, $3::jsonb, $4) ON CONFLICT (id) DO NOTHING RETURNING id`, [submission.id, submission.kind, JSON.stringify(submission.fields), digest]);
+    const saved = await client.query(`INSERT INTO native_form_submissions (id, kind, fields, payload_hash, measurement_consent)
+      VALUES ($1, $2, $3::jsonb, $4, $5) ON CONFLICT (id) DO NOTHING RETURNING id`, [submission.id, submission.kind, JSON.stringify(submission.fields), digest, submission.measurementConsent]);
     if (saved.rowCount === 0) {
       const old = await client.query("SELECT payload_hash FROM native_form_submissions WHERE id = $1", [submission.id]);
       if (old.rows[0]?.payload_hash !== digest) throw new FormError("The form changed. Please reload and try again.", 409);

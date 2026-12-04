@@ -2,7 +2,7 @@ import { forms, type FormKind } from "./fields";
 
 export const MAX_BODY_BYTES = 128 * 1024;
 export const MAX_TEXT_LENGTH = 10000;
-export type Submission = { kind: FormKind; id: string; fields: Record<string, string> };
+export type Submission = { kind: FormKind; id: string; fields: Record<string, string>; measurementConsent: boolean };
 export class FormError extends Error {
   constructor(message: string, public status = 400) { super(message); }
 }
@@ -10,7 +10,8 @@ export class FormError extends Error {
 export function validateSubmission(value: unknown): Submission {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new FormError("Please check your form and try again.");
   const data = value as Record<string, unknown>;
-  if (Object.keys(data).some(k => !["kind", "id", "fields", "website"].includes(k))) throw new FormError("Unexpected form fields.");
+  if (Object.keys(data).some(k => !["kind", "id", "fields", "website", "measurementConsent"].includes(k))) throw new FormError("Unexpected form fields.");
+  if (data.measurementConsent !== undefined && typeof data.measurementConsent !== "boolean") throw new FormError("Please check your measurement preference.");
   if (data.website !== "") throw new FormError("Unable to submit this form.");
   if (data.kind !== "ordering" && data.kind !== "onboarding") throw new FormError("Unknown form.");
   if (typeof data.id !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(data.id)) throw new FormError("Please reload the page and try again.");
@@ -21,7 +22,7 @@ export function validateSubmission(value: unknown): Submission {
   const fields: Record<string, string> = {};
   for (const field of spec.fields) {
     const raw = supplied[field.id] ?? "";
-    if (typeof raw !== "string" || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(raw)) throw new FormError("Please use plain text in your answers.");
+    if (typeof raw !== "string" || !raw.isWellFormed() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(raw)) throw new FormError("Please use plain text in your answers.");
     if (field.type !== "textarea" && /[\r\n]/.test(raw)) throw new FormError("Contact details must be on one line.");
     const text = raw.trim();
     if (field.required && !text) throw new FormError(`Please complete: ${field.label}.`);
@@ -29,7 +30,7 @@ export function validateSubmission(value: unknown): Submission {
     if (field.type === "email" && text && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(text)) throw new FormError("Please enter a valid email address.");
     fields[field.id] = text;
   }
-  return { kind: data.kind, id: data.id.toLowerCase(), fields };
+  return { kind: data.kind, id: data.id.toLowerCase(), fields, measurementConsent: data.measurementConsent === true };
 }
 
 export async function readLimitedJson(request: Request): Promise<unknown> {

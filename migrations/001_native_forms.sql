@@ -5,6 +5,7 @@ CREATE TABLE native_form_submissions (
   kind text NOT NULL CHECK (kind IN ('ordering', 'onboarding')),
   fields jsonb NOT NULL,
   payload_hash text NOT NULL,
+  measurement_consent boolean NOT NULL DEFAULT false,
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE TABLE native_form_notifications (

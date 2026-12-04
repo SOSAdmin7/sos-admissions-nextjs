@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import nodemailer from "nodemailer";
 import { randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
+import { GET as runCron, POST as runManualWorker } from "../src/app/api/native-forms/notifications/route";
 import { checkOrigin, FormError, MAX_BODY_BYTES, readLimitedJson, validateSubmission } from "../src/lib/native-forms/validation";
 import { forms } from "../src/lib/native-forms/fields";
 import { deliveryEnabled, formsEnabled, getPool, saveSubmission } from "../src/lib/native-forms/store";
@@ -53,6 +54,45 @@ test("staff notification contains all fields and no payment-success assertion", 
   assert.ok(text.includes("Test Applicant"));
 });
 
+test("advertising measurement consent is optional and only accepts booleans", () => {
+  assert.equal(validateSubmission(valid()).measurementConsent, false);
+  assert.equal(validateSubmission({ ...valid(), measurementConsent: false }).measurementConsent, false);
+  assert.equal(validateSubmission({ ...valid(), measurementConsent: true }).measurementConsent, true);
+  for (const value of [null, "true", 1, [], {}]) {
+    assert.throws(() => validateSubmission({ ...valid(), measurementConsent: value }), FormError);
+  }
+});
+
+test("cron and manual notification requests use separate credentials and honor disabled delivery", async () => {
+  const names = ["CRON_SECRET", "NATIVE_FORMS_WORKER_SECRET", "NATIVE_FORMS_DELIVERY_ENABLED"] as const;
+  const original = names.map(name => process.env[name]);
+  const cronSecret = "local-test-cron-secret-01234567890123";
+  const workerSecret = "local-test-worker-secret-0123456789";
+  const request = (method: string, secret?: string) => new Request("http://localhost/api/native-forms/notifications/", {
+    method, headers: secret ? { authorization: `Bearer ${secret}` } : {},
+  });
+  try {
+    process.env.CRON_SECRET = cronSecret;
+    process.env.NATIVE_FORMS_WORKER_SECRET = workerSecret;
+    process.env.NATIVE_FORMS_DELIVERY_ENABLED = "false";
+    assert.equal((await runCron(request("GET"))).status, 401);
+    assert.equal((await runCron(request("GET", workerSecret))).status, 401);
+    assert.equal((await runManualWorker(request("POST", cronSecret))).status, 401);
+    for (const response of [await runCron(request("GET", cronSecret)), await runManualWorker(request("POST", workerSecret))]) {
+      assert.equal(response.status, 503);
+      assert.equal(response.headers.get("Cache-Control"), "no-store");
+      assert.deepEqual(await response.json(), { error: "Notification delivery is disabled" });
+    }
+    process.env.CRON_SECRET = "too-short";
+    assert.equal((await runCron(request("GET", "too-short"))).status, 401);
+  } finally {
+    names.forEach((name, i) => {
+      if (original[i] === undefined) delete process.env[name];
+      else process.env[name] = original[i];
+    });
+  }
+});
+
 const databaseUrl = process.env.NATIVE_FORMS_TEST_DB_URL;
 if (databaseUrl) {
   const parsed = new URL(databaseUrl);
@@ -78,6 +118,25 @@ if (databaseUrl) {
     const count = await getPool().query("SELECT count(*)::int AS n FROM native_form_notifications WHERE submission_id = $1", [submission.id]);
     assert.equal(count.rows[0].n, 2);
     await assert.rejects(saveSubmission({ ...submission, fields: { ...submission.fields, Field323: "Changed Test" } }, "test-idempotency"), (error: unknown) => error instanceof FormError && error.status === 409);
+  });
+
+  test("persists consent at receipt and treats changed consent as a different payload", async () => {
+    const oldClient = valid();
+    const declined = validateSubmission(oldClient);
+    const optedIn = validateSubmission({ ...valid(), measurementConsent: true });
+    const bucket = `test-consent-${randomUUID()}`;
+    await saveSubmission(declined, bucket);
+    await saveSubmission(validateSubmission({ ...oldClient, measurementConsent: false }), bucket);
+    await saveSubmission(optedIn, bucket);
+    await saveSubmission(optedIn, bucket);
+    for (const submission of [declined, optedIn]) {
+      await assert.rejects(saveSubmission({ ...submission, measurementConsent: !submission.measurementConsent }, bucket),
+        (error: unknown) => error instanceof FormError && error.status === 409);
+      const { rows } = await getPool().query("SELECT measurement_consent, created_at FROM native_form_submissions WHERE id = $1", [submission.id]);
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].measurement_consent, submission.measurementConsent);
+      assert.ok(rows[0].created_at instanceof Date);
+    }
   });
 
   test("persistent rate limit rejects excess submissions without saving them", async () => {
@@ -259,5 +318,50 @@ if (databaseUrl) {
       assert.deepEqual(recipients.sort(), ["ai@sosadmissions.com", "joseph.ingam@sosadmissions.com"]); assert.equal(closed, true);
       assert.equal((await getPool().query("SELECT count(*)::int AS n FROM native_form_notifications WHERE submission_id=$1 AND sent_at IS NOT NULL", [submission.id])).rows[0].n, 2);
     } finally { nodemailer.createTransport = createTransport; for (const k of Object.keys(config)) { if (original[k] === undefined) delete process.env[k]; else process.env[k] = original[k]; } }
+  });
+}
+
+test("escaped unpaired surrogate JSON is rejected as a 400 form error", async () => {
+  const data = valid(); data.fields.Field1 = "\ud800";
+  const raw = JSON.stringify(data); assert.ok(raw.includes("\\ud800"));
+  const parsed = await readLimitedJson(new Request("https://example.invalid", { method: "POST", headers: { "content-type": "application/json" }, body: raw }));
+  assert.throws(() => validateSubmission(parsed), (error: unknown) => error instanceof FormError && error.status === 400);
+});
+
+if (databaseUrl) {
+  test("PostgreSQL rejects escaped unpaired surrogate JSON", async () => {
+    const raw = '{"value":"\\ud800"}';
+    await assert.rejects(getPool().query("SELECT $1::jsonb", [raw]));
+  });
+
+  test("mixed batch reports accepted and retry-state persistence failures independently", async () => {
+    await getPool().query("TRUNCATE native_form_notifications, native_form_submissions, native_form_rate_limits");
+    const submission = validateSubmission(valid()); await saveSubmission(submission, `mixed-${randomUUID()}`);
+    await getPool().query("ALTER TABLE native_form_notifications ADD CONSTRAINT test_mixed_update CHECK (submission_id <> '" + submission.id + "'::uuid OR (recipient <> 'ai@sosadmissions.com' OR sent_at IS NULL) AND (recipient <> 'joseph.ingam@sosadmissions.com' OR attempts = 0 OR lease_until IS NOT NULL))");
+    try {
+      const result = await deliverNotifications(async recipient => recipient === "ai@sosadmissions.com");
+      assert.equal(result.processed, 2); assert.equal(result.acceptedByMailServer, 1); assert.equal(result.acceptedWithoutRecordedLease, 1);
+      assert.deepEqual(result.acceptedButUnrecorded, [{ submissionId: submission.id, recipient: "ai@sosadmissions.com" }]);
+      assert.deepEqual(result.retryStateUnrecorded, [{ submissionId: submission.id, recipient: "joseph.ingam@sosadmissions.com" }]);
+      const rows = await getPool().query("SELECT recipient, sent_at, attempts, lease_until > now() AS leased FROM native_form_notifications WHERE submission_id=$1 ORDER BY recipient", [submission.id]);
+      for (const row of rows.rows) { assert.equal(row.sent_at, null); assert.equal(row.attempts, 1); assert.equal(row.leased, true); }
+    } finally { await getPool().query("ALTER TABLE native_form_notifications DROP CONSTRAINT test_mixed_update"); }
+  });
+
+  test("maintenance query failure does not suppress accepted-but-unrecorded report", async () => {
+    await getPool().query("TRUNCATE native_form_notifications, native_form_submissions, native_form_rate_limits");
+    const submission = validateSubmission(valid()); await saveSubmission(submission, `maintenance-${randomUUID()}`);
+    await getPool().query("ALTER TABLE native_form_notifications ADD CONSTRAINT test_maintenance_sent CHECK (submission_id <> '" + submission.id + "'::uuid OR sent_at IS NULL)");
+    const pool = getPool(); const originalQuery = pool.query;
+    try {
+      pool.query = function (...args: unknown[]) {
+        const query = args[0]; if (typeof query === "string" && (query.startsWith("DELETE FROM native_form_rate_limits") || query.startsWith("SELECT count(*)::integer AS count FROM native_form_notifications"))) return Promise.reject(new Error("synthetic maintenance failure"));
+        return (originalQuery as (...items: unknown[]) => unknown).apply(pool, args);
+      } as typeof pool.query;
+      const result = await deliverNotifications(async () => true);
+      assert.equal(result.acceptedByMailServer, 2); assert.equal(result.acceptedWithoutRecordedLease, 2);
+      assert.deepEqual(result.acceptedButUnrecorded.map(x => x.recipient).sort(), ["ai@sosadmissions.com", "joseph.ingam@sosadmissions.com"]);
+      assert.deepEqual(result.maintenanceFailures, ["rate-limit cleanup", "exhausted-job count"]); assert.equal(result.exhausted, null);
+    } finally { pool.query = originalQuery; await pool.query("ALTER TABLE native_form_notifications DROP CONSTRAINT test_maintenance_sent"); }
   });
 }

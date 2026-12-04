@@ -35,7 +35,15 @@ export async function deliverNotifications(sender?: (to: string, subject: string
     disableFileAccess: true, disableUrlAccess: true,
   });
   let sent = 0;
-  let unrecorded = 0;
+  const acceptedButUnrecorded: { submissionId: string; recipient: string }[] = [];
+  const retryStateUnrecorded: { submissionId: string; recipient: string }[] = [];
+  const maintenanceFailures: string[] = [];
+  function recordAmbiguity(job: { submission_id: string; recipient: string }) {
+    const reference = { submissionId: job.submission_id, recipient: job.recipient };
+    acceptedButUnrecorded.push(reference);
+    // Only an opaque reference and fixed staff recipient, never applicant data.
+    console.error("Native form mail acceptance needs reconciliation", JSON.stringify(reference));
+  }
   try {
     await Promise.all(jobs.rows.map(async job => {
       try {
@@ -52,23 +60,29 @@ export async function deliverNotifications(sender?: (to: string, subject: string
         try {
           const recorded = await pool.query(`UPDATE native_form_notifications SET sent_at = now(), lease_until = NULL
             WHERE submission_id = $1 AND recipient = $2 AND lease_token = $3`, [job.submission_id, job.recipient, lease]);
-          if (recorded.rowCount !== 1) unrecorded++;
+          if (recorded.rowCount !== 1) recordAmbiguity(job);
         } catch {
-          unrecorded++;
+          recordAmbiguity(job);
           // Leave the lease intact. Alert on the returned ambiguity before any
           // later lease-expiry retry; SMTP may already have delivered this mail.
         }
       } catch {
         // Persist the retry without logging message bodies or SMTP credentials.
-        await pool.query(`UPDATE native_form_notifications SET lease_until = NULL,
-          next_attempt_at = now() + least(power(2, attempts), 360)::integer * interval '1 minute'
-          WHERE submission_id = $1 AND recipient = $2 AND lease_token = $3`, [job.submission_id, job.recipient, lease]);
+        try {
+          const recorded = await pool.query(`UPDATE native_form_notifications SET lease_until = NULL,
+            next_attempt_at = now() + least(power(2, attempts), 360)::integer * interval '1 minute'
+            WHERE submission_id = $1 AND recipient = $2 AND lease_token = $3`, [job.submission_id, job.recipient, lease]);
+          if (recorded.rowCount !== 1) retryStateUnrecorded.push({ submissionId: job.submission_id, recipient: job.recipient });
+        } catch { retryStateUnrecorded.push({ submissionId: job.submission_id, recipient: job.recipient }); }
       }
     }));
   } finally {
     transport?.close();
   }
-  await pool.query("DELETE FROM native_form_rate_limits WHERE window_start < now() - interval '1 day'");
-  const failed = await pool.query("SELECT count(*)::integer AS count FROM native_form_notifications WHERE sent_at IS NULL AND attempts >= 10");
-  return { processed: jobs.rowCount, acceptedByMailServer: sent, acceptedWithoutRecordedLease: unrecorded, exhausted: failed.rows[0].count };
+  try { await pool.query("DELETE FROM native_form_rate_limits WHERE window_start < now() - interval '1 day'"); }
+  catch { maintenanceFailures.push("rate-limit cleanup"); }
+  let exhausted: number | null = null;
+  try { exhausted = (await pool.query("SELECT count(*)::integer AS count FROM native_form_notifications WHERE sent_at IS NULL AND attempts >= 10")).rows[0].count; }
+  catch { maintenanceFailures.push("exhausted-job count"); }
+  return { processed: jobs.rowCount, acceptedByMailServer: sent, acceptedWithoutRecordedLease: acceptedButUnrecorded.length, acceptedButUnrecorded, retryStateUnrecorded, maintenanceFailures, exhausted };
 }

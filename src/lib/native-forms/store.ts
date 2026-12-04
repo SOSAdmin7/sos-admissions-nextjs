@@ -15,25 +15,43 @@ export function getPool() {
   return pool;
 }
 
+export function gmailConfiguration() {
+  if (process.env.NATIVE_FORMS_MAIL_PROVIDER !== "gmail") return undefined;
+  const clientId = process.env.NATIVE_FORMS_GOOGLE_CLIENT_ID?.trim();
+  const clientSecret = process.env.NATIVE_FORMS_GOOGLE_CLIENT_SECRET?.trim();
+  const refreshToken = process.env.NATIVE_FORMS_GOOGLE_REFRESH_TOKEN?.trim();
+  if (clientId && clientSecret && refreshToken) return { clientId, clientSecret, refreshToken };
+}
+
+function validDatabaseUrl() {
+  try {
+    const url = new URL(process.env.NATIVE_FORMS_DATABASE_URL ?? "");
+    if (["postgres:", "postgresql:"].includes(url.protocol)) return url;
+  } catch { /* Missing or invalid configuration. */ }
+}
+
 export function deliveryEnabled() {
+  if (process.env.NODE_ENV !== "production" || process.env.VERCEL !== "1" || process.env.VERCEL_ENV !== "production") return false;
   if (process.env.NATIVE_FORMS_DELIVERY_ENABLED !== "true" || process.env.NATIVE_FORMS_NOTIFICATION_TRIGGER !== "submission") return false;
-  if (!["NATIVE_FORMS_DATABASE_URL", "NATIVE_FORMS_SMTP_HOST", "NATIVE_FORMS_SMTP_USER", "NATIVE_FORMS_SMTP_PASSWORD", "NATIVE_FORMS_MAIL_FROM"].every(k => Boolean(process.env[k]))) return false;
-  if ((process.env.NATIVE_FORMS_WORKER_SECRET?.length ?? 0) < 32 || ![465, 587].includes(Number(process.env.NATIVE_FORMS_SMTP_PORT || 587))) return false;
-  try { return ["postgres:", "postgresql:"].includes(new URL(process.env.NATIVE_FORMS_DATABASE_URL!).protocol); }
-  catch { return false; }
+  if ((process.env.NATIVE_FORMS_WORKER_SECRET?.length ?? 0) < 32) return false;
+  return Boolean(validDatabaseUrl() && gmailConfiguration());
 }
 
 export function formsEnabled() {
   // Intake can stop while previously accepted notification jobs drain.
-  if (process.env.NODE_ENV === "production" && (!process.env.VERCEL || !deliveryEnabled())) return false;
-  if (process.env.NATIVE_FORMS_ENABLED !== "true" || !["NATIVE_FORMS_DATABASE_URL", "NATIVE_FORMS_ORIGIN", "NATIVE_FORMS_SMTP_HOST", "NATIVE_FORMS_SMTP_USER", "NATIVE_FORMS_SMTP_PASSWORD", "NATIVE_FORMS_MAIL_FROM"].every(k => Boolean(process.env[k]))) return false;
+  const production = process.env.NODE_ENV === "production";
+  if (production && !deliveryEnabled()) return false;
+  if (process.env.NATIVE_FORMS_ENABLED !== "true" || !gmailConfiguration()) return false;
   if ((process.env.NATIVE_FORMS_RATE_SECRET?.length ?? 0) < 32 || (process.env.NATIVE_FORMS_WORKER_SECRET?.length ?? 0) < 32) return false;
-  if (![465, 587].includes(Number(process.env.NATIVE_FORMS_SMTP_PORT || 587))) return false;
   try {
-    const db = new URL(process.env.NATIVE_FORMS_DATABASE_URL!);
-    const origin = new URL(process.env.NATIVE_FORMS_ORIGIN!);
-    const local = process.env.NODE_ENV !== "production" && ["localhost", "127.0.0.1"].includes(origin.hostname);
-    return ["postgres:", "postgresql:"].includes(db.protocol) && origin.origin === process.env.NATIVE_FORMS_ORIGIN && (origin.protocol === "https:" || local);
+    const database = validDatabaseUrl();
+    const origin = new URL(process.env.NATIVE_FORMS_ORIGIN ?? "");
+    if (!database || origin.origin !== process.env.NATIVE_FORMS_ORIGIN) return false;
+    if (production) return origin.protocol === "https:";
+    const loopback = ["localhost", "127.0.0.1"];
+    return ["http:", "https:"].includes(origin.protocol) &&
+      loopback.includes(origin.hostname) && loopback.includes(database.hostname) &&
+      database.port === "55439" && database.pathname === "/native_forms_test";
   } catch { return false; }
 }
 

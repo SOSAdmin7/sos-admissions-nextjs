@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { flushSync } from "react-dom";
 import { forms, type FormKind } from "@/lib/native-forms/fields";
 import { MAX_TEXT_LENGTH } from "@/lib/native-forms/validation";
 
@@ -78,8 +79,10 @@ export function NativeAdmissionsForm({ kind, available }: { kind: FormKind; avai
       rateLimited = response.status === 429;
       rejectedBeforeSave = !response.ok && ["not_attempted", "rejected"].includes(result?.saveStatus) && typeof result?.error === "string";
       if (!response.ok || result?.id !== attempt.current.id) throw new Error(typeof result?.error === "string" ? result.error : "We could not save your information. Please try again.");
+      attempt.current = { serialized: "", id: "" };
       if (!mounted.current) return;
-      setComplete(true);
+      // Remove the saved answers from the DOM before publishing the tracking event.
+      flushSync(() => setComplete(true));
       const w: MeasurementWindow = window;
       let leaving = false;
       const leave = () => {
@@ -133,7 +136,7 @@ export function NativeAdmissionsForm({ kind, available }: { kind: FormKind; avai
           <p className="mt-2">{kind === "ordering" ? "Continue to the secure payment page to complete your purchase." : "Thank you. We have received your information."}</p>
           {kind === "ordering" && <Link href="/payment/" className="mt-3 inline-block font-semibold underline">Continue to payment</Link>}
         </div>}
-        <form id={`sos-${kind}-form`} method="post" action="/api/native-forms/" onSubmit={submit} hidden={complete} aria-busy={busy}>
+        {!complete && <form id={`sos-${kind}-form`} method="post" action="/api/native-forms/" onSubmit={submit} aria-busy={busy}>
           <p className="mb-5 text-sm text-slate-600">Fields marked with * are required.</p>
           {spec.sectionHeading && <h2 className="mb-5 text-xl font-semibold text-navy">{spec.sectionHeading}</h2>}
           <fieldset disabled={busy || !available || !hydrated}>
@@ -157,7 +160,7 @@ export function NativeAdmissionsForm({ kind, available }: { kind: FormKind; avai
           </fieldset>
           {error && <div className="mt-4 rounded-md bg-red-50 p-4 text-red-900"><p ref={errorRef} tabIndex={-1} role="alert">{error}</p><a className="mt-2 inline-block underline" href={existing}>Use our existing form</a></div>}
           <noscript><p className="mt-4">Please enable JavaScript or <a href={existing}>use the existing form</a>.</p></noscript>
-        </form>
+        </form>}
       </div>
     </section>
   );

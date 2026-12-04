@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { OAuth2Client } from "google-auth-library";
 import nodemailer from "nodemailer";
+import { createGmailSender } from "../src/lib/native-forms/gmail";
 import { randomUUID } from "node:crypto";
 import { after, before, test } from "node:test";
 import { GET as runCron, POST as runManualWorker } from "../src/app/api/native-forms/notifications/route";
@@ -9,6 +11,67 @@ import { deliveryEnabled, formsEnabled, getPool, saveSubmission } from "../src/l
 import { deliverNotifications, notificationText } from "../src/lib/native-forms/notifications";
 
 const valid = () => ({ kind: "ordering", id: randomUUID(), website: "", fields: { Field1: "Test educational goals", Field4: "test@example.invalid", Field326: "+1 202 555 0100", Field323: "Test Applicant", Field321: "" } });
+
+const gmailConfig = {
+  NATIVE_FORMS_MAIL_PROVIDER: "gmail",
+  NATIVE_FORMS_GOOGLE_CLIENT_ID: "synthetic-client",
+  NATIVE_FORMS_GOOGLE_CLIENT_SECRET: "synthetic-secret",
+  NATIVE_FORMS_GOOGLE_REFRESH_TOKEN: "synthetic-refresh-token",
+};
+const production = { NODE_ENV: "production", VERCEL: "1", VERCEL_ENV: "production" };
+
+function stubGmail(fetch: typeof globalThis.fetch) {
+  const beforeFetch = globalThis.fetch;
+  const getAccessToken = OAuth2Client.prototype.getAccessToken;
+  OAuth2Client.prototype.getAccessToken = (async function (this: OAuth2Client) {
+    assert.equal(this.credentials.refresh_token, gmailConfig.NATIVE_FORMS_GOOGLE_REFRESH_TOKEN);
+    return { token: "synthetic-access-token" };
+  }) as typeof getAccessToken;
+  globalThis.fetch = fetch;
+  return () => {
+    globalThis.fetch = beforeFetch;
+    OAuth2Client.prototype.getAccessToken = getAccessToken;
+  };
+}
+
+function readSyntheticMail(input: string | URL | Request, options?: RequestInit) {
+  assert.equal(input, "https://gmail.googleapis.com/gmail/v1/users/ai%40sosadmissions.com/messages/send");
+  assert.equal(options?.method, "POST");
+  assert.equal(options?.redirect, "error");
+  assert.ok(options?.signal instanceof AbortSignal);
+  assert.equal(new Headers(options?.headers).get("authorization"), "Bearer synthetic-access-token");
+  assert.equal(new Headers(options?.headers).get("content-type"), "application/json");
+  assert.equal(typeof options?.body, "string");
+  const { raw } = JSON.parse(options?.body as string);
+  assert.match(raw, /^[A-Za-z0-9_-]+$/);
+  const message = Buffer.from(raw, "base64url").toString();
+  assert.match(message, /^From: ai@sosadmissions\.com\r$/m);
+  return message;
+}
+
+test("Gmail sends fixed-sender MIME once per call and reports synthetic API rejection", async () => {
+  let calls = 0;
+  const restore = stubGmail(async (input, options) => {
+    calls++;
+    const message = readSyntheticMail(input, options);
+    assert.match(message, /^To: joseph\.ingam@sosadmissions\.com\r$/m);
+    assert.match(message, /^Subject: Test subject\r$/m);
+    assert.match(message, /\r\n\r\nTest body\r\n$/);
+    if (calls === 3) return Response.json({ id: "" });
+    if (calls === 4) throw new DOMException("Synthetic timeout", "TimeoutError");
+    return Response.json({ id: "synthetic-message" }, { status: calls === 1 ? 200 : 503 });
+  });
+  try {
+    const send = createGmailSender({ clientId: gmailConfig.NATIVE_FORMS_GOOGLE_CLIENT_ID, clientSecret: gmailConfig.NATIVE_FORMS_GOOGLE_CLIENT_SECRET, refreshToken: gmailConfig.NATIVE_FORMS_GOOGLE_REFRESH_TOKEN });
+    assert.equal(await send("test@example.invalid", "Test subject", "Test body"), false);
+    assert.equal(calls, 0);
+    assert.equal(await send("joseph.ingam@sosadmissions.com", "Test subject", "Test body"), true);
+    assert.equal(await send("joseph.ingam@sosadmissions.com", "Test subject", "Test body"), false);
+    assert.equal(await send("joseph.ingam@sosadmissions.com", "Test subject", "Test body"), false);
+    await assert.rejects(send("joseph.ingam@sosadmissions.com", "Test subject", "Test body"), { name: "TimeoutError" });
+    assert.equal(calls, 4);
+  } finally { restore(); }
+});
 
 test("both forms preserve their own fields and required contact details", () => {
   const order = validateSubmission(valid());
@@ -193,7 +256,7 @@ test("notification route rejects unauthorized requests and fails closed when del
   const keys = ["NATIVE_FORMS_WORKER_SECRET", "NATIVE_FORMS_DELIVERY_ENABLED", "NATIVE_FORMS_ENABLED"] as const;
   const original = Object.fromEntries(keys.map(k => [k, process.env[k]]));
   const createTransport = nodemailer.createTransport;
-  nodemailer.createTransport = (() => { throw new Error("SMTP forbidden in route test"); }) as typeof nodemailer.createTransport;
+  nodemailer.createTransport = (() => { throw new Error("Mail transport forbidden in route test"); }) as typeof nodemailer.createTransport;
   try {
     const secret = "test-only-worker-secret-0123456789abcdef";
     process.env.NATIVE_FORMS_WORKER_SECRET = secret;
@@ -215,14 +278,28 @@ test("notification route rejects unauthorized requests and fails closed when del
 });
 
 
-test("production collection requires Vercel, delivery and submission trigger", () => {
-  const config: Record<string, string> = { NODE_ENV: "production", VERCEL: "1", NATIVE_FORMS_ENABLED: "true", NATIVE_FORMS_DELIVERY_ENABLED: "true", NATIVE_FORMS_NOTIFICATION_TRIGGER: "submission", NATIVE_FORMS_DATABASE_URL: "postgresql://test@127.0.0.1:55439/native_forms_test", NATIVE_FORMS_ORIGIN: "https://example.invalid", NATIVE_FORMS_SMTP_HOST: "smtp.example.invalid", NATIVE_FORMS_SMTP_USER: "test", NATIVE_FORMS_SMTP_PASSWORD: "test", NATIVE_FORMS_MAIL_FROM: "test@example.invalid", NATIVE_FORMS_RATE_SECRET: "r".repeat(32), NATIVE_FORMS_WORKER_SECRET: "w".repeat(32), NATIVE_FORMS_SMTP_PORT: "587" };
+test("production collection and delivery fail closed without production Vercel, Gmail, and the submission trigger", () => {
+  const config: Record<string, string> = { ...production, NATIVE_FORMS_ENABLED: "true", NATIVE_FORMS_DELIVERY_ENABLED: "true", NATIVE_FORMS_NOTIFICATION_TRIGGER: "submission", NATIVE_FORMS_DATABASE_URL: "postgresql://test@127.0.0.1:55439/native_forms_test", NATIVE_FORMS_ORIGIN: "https://example.invalid", ...gmailConfig, NATIVE_FORMS_RATE_SECRET: "r".repeat(32), NATIVE_FORMS_WORKER_SECRET: "w".repeat(32) };
   const original = Object.fromEntries(Object.keys(config).map(k => [k, process.env[k]]));
   try {
-    Object.assign(process.env, config); assert.equal(formsEnabled(), true);
-    for (const key of ["VERCEL", "NATIVE_FORMS_DELIVERY_ENABLED", "NATIVE_FORMS_NOTIFICATION_TRIGGER"]) {
-      delete process.env[key]; assert.equal(formsEnabled(), false, key); process.env[key] = config[key];
+    Object.assign(process.env, config);
+    assert.equal(formsEnabled(), true);
+    assert.equal(deliveryEnabled(), true);
+    for (const key of ["VERCEL", "VERCEL_ENV", "NATIVE_FORMS_DELIVERY_ENABLED", "NATIVE_FORMS_NOTIFICATION_TRIGGER", ...Object.keys(gmailConfig)]) {
+      delete process.env[key];
+      assert.equal(formsEnabled(), false, key);
+      assert.equal(deliveryEnabled(), false, key);
+      process.env[key] = config[key];
     }
+    for (const provider of ["smtp", "resend", "Gmail"]) {
+      process.env.NATIVE_FORMS_MAIL_PROVIDER = provider;
+      assert.equal(deliveryEnabled(), false);
+    }
+    process.env.NATIVE_FORMS_MAIL_PROVIDER = "gmail";
+    process.env.VERCEL_ENV = "preview";
+    assert.equal(formsEnabled(), false);
+    assert.equal(deliveryEnabled(), false);
+    process.env.VERCEL_ENV = "production";
     process.env.NATIVE_FORMS_DELIVERY_ENABLED = "false"; assert.equal(formsEnabled(), false);
     process.env.NATIVE_FORMS_DELIVERY_ENABLED = "true"; process.env.NATIVE_FORMS_NOTIFICATION_TRIGGER = "scheduled"; assert.equal(formsEnabled(), false);
   } finally { for (const key of Object.keys(config)) { if (original[key] === undefined) delete process.env[key]; else process.env[key] = original[key]; } }
@@ -230,7 +307,7 @@ test("production collection requires Vercel, delivery and submission trigger", (
 
 if (databaseUrl) {
   test("production rejects missing or invalid trusted IP before database writes", async () => {
-    const config: Record<string, string> = { NODE_ENV: "production", VERCEL: "1", NATIVE_FORMS_ENABLED: "true", NATIVE_FORMS_DELIVERY_ENABLED: "true", NATIVE_FORMS_NOTIFICATION_TRIGGER: "submission", NATIVE_FORMS_ORIGIN: "https://example.invalid", NATIVE_FORMS_SMTP_HOST: "smtp.example.invalid", NATIVE_FORMS_SMTP_USER: "test", NATIVE_FORMS_SMTP_PASSWORD: "test", NATIVE_FORMS_MAIL_FROM: "test@example.invalid", NATIVE_FORMS_WORKER_SECRET: "w".repeat(32), NATIVE_FORMS_SMTP_PORT: "587" };
+    const config: Record<string, string> = { ...production, NATIVE_FORMS_ENABLED: "true", NATIVE_FORMS_DELIVERY_ENABLED: "true", NATIVE_FORMS_NOTIFICATION_TRIGGER: "submission", NATIVE_FORMS_ORIGIN: "https://example.invalid", ...gmailConfig, NATIVE_FORMS_WORKER_SECRET: "w".repeat(32) };
     const original = Object.fromEntries(Object.keys(config).map(k => [k, process.env[k]]));
     try {
       Object.assign(process.env, config); const { POST } = await import("../src/app/api/native-forms/route");
@@ -260,15 +337,21 @@ if (databaseUrl) {
     await assert.rejects(saveSubmission(validateSubmission(valid()), ip), (e: unknown) => e instanceof FormError && e.status === 429);
   });
 
-  test("invalid SMTP port does not claim jobs or consume attempts", async () => {
+  test("worker with unavailable provider leaves jobs and attempts untouched", async () => {
     await getPool().query("TRUNCATE native_form_notifications, native_form_submissions, native_form_rate_limits");
-    const submission = validateSubmission(valid()); await saveSubmission(submission, `port-${randomUUID()}`); const old = process.env.NATIVE_FORMS_SMTP_PORT;
+    const submission = validateSubmission(valid());
+    await saveSubmission(submission, `provider-${randomUUID()}`);
+    const old = process.env.NATIVE_FORMS_MAIL_PROVIDER;
     try {
-      process.env.NATIVE_FORMS_SMTP_PORT = "2525"; let called = false;
-      await assert.rejects(deliverNotifications(async () => { called = true; return true; }), /Unsupported mail configuration/); assert.equal(called, false);
-      const rows = await getPool().query("SELECT attempts, lease_token, lease_until FROM native_form_notifications WHERE submission_id=$1", [submission.id]);
-      assert.equal(rows.rowCount, 2); for (const row of rows.rows) { assert.equal(row.attempts, 0); assert.equal(row.lease_token, null); assert.equal(row.lease_until, null); }
-    } finally { if (old === undefined) delete process.env.NATIVE_FORMS_SMTP_PORT; else process.env.NATIVE_FORMS_SMTP_PORT = old; }
+      process.env.NATIVE_FORMS_MAIL_PROVIDER = "unsupported";
+      await assert.rejects(deliverNotifications(), /Unsupported mail configuration/);
+      const { rows } = await getPool().query("SELECT attempts, lease_token, lease_until FROM native_form_notifications WHERE submission_id=$1", [submission.id]);
+      assert.equal(rows.length, 2);
+      for (const row of rows) assert.deepEqual(row, { attempts: 0, lease_token: null, lease_until: null });
+    } finally {
+      if (old === undefined) delete process.env.NATIVE_FORMS_MAIL_PROVIDER;
+      else process.env.NATIVE_FORMS_MAIL_PROVIDER = old;
+    }
   });
 
   test("accepted mail with replaced lease reports unrecorded acceptance", async () => {
@@ -283,7 +366,7 @@ if (databaseUrl) {
 
 
 test("delivery can remain enabled while intake is disabled, but hard stop wins", () => {
-  const config: Record<string, string> = { NATIVE_FORMS_ENABLED: "false", NATIVE_FORMS_DELIVERY_ENABLED: "true", NATIVE_FORMS_NOTIFICATION_TRIGGER: "submission", NATIVE_FORMS_DATABASE_URL: "postgresql://127.0.0.1:55439/native_forms_test", NATIVE_FORMS_SMTP_HOST: "localhost", NATIVE_FORMS_SMTP_USER: "test", NATIVE_FORMS_SMTP_PASSWORD: "test", NATIVE_FORMS_MAIL_FROM: "test@example.invalid", NATIVE_FORMS_WORKER_SECRET: "w".repeat(32), NATIVE_FORMS_SMTP_PORT: "587" };
+  const config: Record<string, string> = { ...production, NATIVE_FORMS_ENABLED: "false", NATIVE_FORMS_DELIVERY_ENABLED: "true", NATIVE_FORMS_NOTIFICATION_TRIGGER: "submission", NATIVE_FORMS_DATABASE_URL: "postgresql://127.0.0.1:55439/native_forms_test", ...gmailConfig, NATIVE_FORMS_WORKER_SECRET: "w".repeat(32) };
   const original = Object.fromEntries(Object.keys(config).map(k => [k, process.env[k]]));
   try { Object.assign(process.env, config); assert.equal(formsEnabled(), false); assert.equal(deliveryEnabled(), true); process.env.NATIVE_FORMS_DELIVERY_ENABLED = "false"; assert.equal(deliveryEnabled(), false); }
   finally { for (const k of Object.keys(config)) { if (original[k] === undefined) delete process.env[k]; else process.env[k] = original[k]; } }
@@ -303,21 +386,27 @@ if (databaseUrl) {
     } finally { await getPool().query("ALTER TABLE native_form_notifications DROP CONSTRAINT test_reject_sent_at"); }
   });
 
-  test("worker drains pending notifications while intake is disabled with fake transport", async () => {
+  test("worker drains pending notifications while intake is disabled with synthetic Gmail", async () => {
     await getPool().query("TRUNCATE native_form_notifications, native_form_submissions, native_form_rate_limits");
     const submission = validateSubmission(valid()); await saveSubmission(submission, `drain-${randomUUID()}`);
-    const config: Record<string, string> = { NATIVE_FORMS_ENABLED: "false", NATIVE_FORMS_DELIVERY_ENABLED: "true", NATIVE_FORMS_NOTIFICATION_TRIGGER: "submission", NATIVE_FORMS_SMTP_HOST: "localhost", NATIVE_FORMS_SMTP_USER: "test", NATIVE_FORMS_SMTP_PASSWORD: "test", NATIVE_FORMS_MAIL_FROM: "test@example.invalid", NATIVE_FORMS_WORKER_SECRET: "w".repeat(32), NATIVE_FORMS_SMTP_PORT: "587" };
+    const config: Record<string, string> = { ...production, NATIVE_FORMS_ENABLED: "false", NATIVE_FORMS_DELIVERY_ENABLED: "true", NATIVE_FORMS_NOTIFICATION_TRIGGER: "submission", ...gmailConfig, NATIVE_FORMS_WORKER_SECRET: "w".repeat(32) };
     const original = Object.fromEntries(Object.keys(config).map(k => [k, process.env[k]]));
-    const createTransport = nodemailer.createTransport; const recipients: string[] = []; let closed = false;
-    nodemailer.createTransport = (() => ({ sendMail: async (message: {to: string}) => { recipients.push(message.to); return { accepted: [message.to === "ai@sosadmissions.com" ? { name: "Test Recipient", address: message.to } : message.to] }; }, close: () => { closed = true; } })) as unknown as typeof nodemailer.createTransport;
+    const recipients: string[] = [];
+    const restore = stubGmail(async (input, options) => {
+      const message = readSyntheticMail(input, options);
+      const to = /^To: ([^\r]+)\r$/m.exec(message)?.[1];
+      assert.ok(to);
+      recipients.push(to);
+      return Response.json({ id: "synthetic-message" });
+    });
     try {
       Object.assign(process.env, config); assert.equal(formsEnabled(), false); assert.equal(deliveryEnabled(), true);
       const { POST } = await import("../src/app/api/native-forms/notifications/route");
       const response = await POST(new Request("https://example.invalid", { method: "POST", headers: { authorization: `Bearer ${config.NATIVE_FORMS_WORKER_SECRET}` } }));
       assert.equal(response.status, 200); const result = await response.json(); assert.equal(result.processed, 2); assert.equal(result.acceptedByMailServer, 2); assert.equal(result.acceptedWithoutRecordedLease, 0);
-      assert.deepEqual(recipients.sort(), ["ai@sosadmissions.com", "joseph.ingam@sosadmissions.com"]); assert.equal(closed, true);
+      assert.deepEqual(recipients.sort(), ["ai@sosadmissions.com", "joseph.ingam@sosadmissions.com"]);
       assert.equal((await getPool().query("SELECT count(*)::int AS n FROM native_form_notifications WHERE submission_id=$1 AND sent_at IS NOT NULL", [submission.id])).rows[0].n, 2);
-    } finally { nodemailer.createTransport = createTransport; for (const k of Object.keys(config)) { if (original[k] === undefined) delete process.env[k]; else process.env[k] = original[k]; } }
+    } finally { restore(); for (const k of Object.keys(config)) { if (original[k] === undefined) delete process.env[k]; else process.env[k] = original[k]; } }
   });
 }
 

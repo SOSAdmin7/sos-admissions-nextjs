@@ -42,6 +42,8 @@ const PAGE_PATHS = new Set([
   "medical-school-interview",
   "np-admissions",
   "nursing-school-admissions-consulting",
+  "newcustomer",
+  "onboarding",
   "pa-school-admissions-consulting",
   "payment",
   "personal-statement",

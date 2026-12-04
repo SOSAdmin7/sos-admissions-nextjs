@@ -4,12 +4,12 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const ts = require('typescript');
 function load(file, mocks = {}, globals = {}) {
-  const module = { exports: {} };
+  const testModule = { exports: {} };
   const js = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2020 },
   }).outputText;
-  vm.runInNewContext(js, { module, exports: module.exports, require: n => mocks[n] || require(n), URL, ...globals }, { filename: file });
-  return module.exports;
+  vm.runInNewContext(js, { module: testModule, exports: testModule.exports, require: n => mocks[n] || require(n), URL, ...globals }, { filename: file });
+  return testModule.exports;
 }
 const window = { location: { hostname: 'sosadmissions.com', origin: 'https://sosadmissions.com' } };
 const analytics = load('src/lib/site-analytics.ts', {}, { window });

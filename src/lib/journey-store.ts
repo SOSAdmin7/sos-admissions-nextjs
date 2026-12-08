@@ -73,9 +73,10 @@ export async function revokeVisit(id:string,ip:string,admitUnknown:()=>Promise<b
     VALUES($1,$2::jsonb,$2::jsonb,now()) ON CONFLICT(id) DO UPDATE
     SET revoked_at=COALESCE(native_journey_visitors.revoked_at,now()),updated_at=now()`,[id,touch]);
 }
-export async function recordVisit(visitor: string | undefined, session: string | undefined, input: unknown, ip: string, priorId?:string) {
+export async function recordVisit(visitor: string | undefined, _session: string | undefined, input: unknown, ip: string, priorId?:string) {
   const touch = cleanTouch(input);
-  const id = visitor ?? randomUUID(), sessionId = session ?? randomUUID();
+  const id = visitor ?? randomUUID();
+  let sessionId: string;
   const pool = getVisitPool(), client = await pool.connect();
   try {
     const bucket = createHmac("sha256", process.env.NATIVE_FORMS_RATE_SECRET!).update("journey:" + ip).digest("hex");
@@ -101,6 +102,14 @@ export async function recordVisit(visitor: string | undefined, session: string |
         await client.query("UPDATE native_journey_visitors SET revoked_at=COALESCE(revoked_at,now()),updated_at=now() WHERE id=$1",[priorId]);
       }
     }
+    // One active session per browser, including simultaneous cookie-less tabs.
+    // A cookie from another visitor cannot supply a session ID. Database activity
+    // defines the 30-minute inactivity boundary under this visitor's lock.
+    const active=await client.query(`SELECT s.id FROM native_journey_sessions s
+      JOIN native_journey_visitors v ON v.id=s.visitor_id
+      WHERE v.id=$1 AND v.last_seen_at>$2::timestamptz-interval '30 minutes'
+      ORDER BY s.started_at DESC,s.id DESC LIMIT 1`,[id,touch.at]);
+    sessionId=active.rows[0]?.id??randomUUID();
     // A fresh explicit opt-in has a different identity. Click references belong to the
     // browser that first observed them; copied URLs cannot backdate another browser.
     const observed: Array<{ name: "gclid"|"gbraid"|"wbraid"; value: string; at: number }> = [];
@@ -111,6 +120,10 @@ export async function recordVisit(visitor: string | undefined, session: string |
         ON CONFLICT(id) DO UPDATE SET first_seen_at=native_journey_ad_references.first_seen_at RETURNING visitor_id,first_seen_at`, [digest,id,touch.at]);
       const at = new Date(row.rows[0].first_seen_at).getTime();
       if (row.rows[0].visitor_id === id && Date.now()-at < ATTRIBUTION_DAYS*86400000) observed.push({name,value:touch[name]!,at});
+    }
+    // Keep only owned references in raw touch records as well as paid evidence.
+    for(const name of ["gclid","gbraid","wbraid"] as const){
+      if(!observed.some(reference=>reference.name===name))delete touch[name];
     }
     const newest = observed.sort((a,b)=>b.at-a.at)[0];
     const adTouch = newest ? {...touch, gclid:undefined,gbraid:undefined,wbraid:undefined,

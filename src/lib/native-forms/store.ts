@@ -84,7 +84,9 @@ export async function saveSubmission(submission: Submission, ip: string, visitor
       await client.query(`INSERT INTO native_form_notifications (submission_id, recipient)
         VALUES ($1, 'ai@sosadmissions.com'), ($1, 'joseph.ingam@sosadmissions.com')`, [submission.id]);
     }
-      if (submission.journeyConsent && visitorId && process.env.NATIVE_JOURNEY_ENABLED === "true") {
+      // Attribution is accepted only with the initial insert. A retry cannot
+      // add or replace consent/identity. Failed optional capture stays unknown.
+      if (saved.rowCount === 1 && submission.journeyConsent && visitorId && process.env.NATIVE_JOURNEY_ENABLED === "true") {
         await client.query("SAVEPOINT optional_attribution");
         try {
           await client.query("SET LOCAL lock_timeout='250ms'; SET LOCAL statement_timeout='500ms'");

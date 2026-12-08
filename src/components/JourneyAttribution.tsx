@@ -29,8 +29,9 @@ export function JourneyAttribution() {
       }catch{if(!stopped)setCaptureEnabled(false);}
     };
     void check();const visible=()=>{if(document.visibilityState==="visible")void check();};
-    document.addEventListener("visibilitychange",visible);
-    return ()=>{stopped=true;controller.abort();document.removeEventListener("visibilitychange",visible);};
+    document.addEventListener("visibilitychange",visible);addEventListener("online",check);
+    const timer=setInterval(check,60000);
+    return ()=>{stopped=true;controller.abort();document.removeEventListener("visibilitychange",visible);removeEventListener("online",check);clearInterval(timer);};
   },[path,search,retry]);
   useEffect(()=>{
     const p=storedChoice();currentChoice.current=p;setChoice(p);setReady(true);
@@ -71,7 +72,7 @@ export function JourneyAttribution() {
     const token=consentToken.current;
     if(fallbackProof.current===undefined)fallbackProof.current=withdrawalProof;
     const proof=fallbackProof.current;
-    if(proof===undefined){setWithdrawPending(true);return;}
+    if(proof===undefined && !token){setWithdrawPending(true);return;}
     if(acknowledgedWithdrawal.current===(token??"cookie")){setWithdrawPending(false);return;}
     let cancelled=false,inFlight=false,attempts=0,timer:ReturnType<typeof setTimeout>|undefined;
     setWithdrawPending(true);
@@ -83,14 +84,14 @@ export function JourneyAttribution() {
         try {acknowledged=(await fetch("/api/journey/",{method:"DELETE",headers:{...(token?{"x-sos-consent-generation":token}:{}),...(proof?{"x-sos-withdrawal-proof":proof}:{})},signal:AbortSignal.timeout(5000)})).ok;}
         catch {/* A missing response must not be reported as a saved withdrawal. */}
         inFlight=false;
-        if(acknowledged){
+        if(acknowledged && proof!==undefined){
           acknowledgedWithdrawal.current=token??"cookie";
           try{const stored=JSON.parse(localStorage.getItem(key)||"null");
             if(stored?.choice==="no" && stored.token===token)localStorage.setItem(key,JSON.stringify({...stored,withdrawn:true}));
           }catch{/* In-memory acknowledgement still avoids repeat requests in this tab. */}
         }
         if(cancelled)return;
-        if(acknowledged)setWithdrawPending(false);
+        if(acknowledged && proof!==undefined)setWithdrawPending(false);
         else if(attempts<3)timer=setTimeout(attempt,attempts*1500);
       });
     };

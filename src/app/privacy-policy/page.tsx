@@ -13,6 +13,11 @@ export default function Page() {
           Privacy Policy and Terms
         </h1>
       </section>
+      <section className="prose prose-slate max-w-4xl px-4 py-8 mx-auto">
+        <h2>Optional visit and advertising measurement</h2>
+        <p>If you choose Allow in Visit-history settings, we use a random browser identifier to connect visits for up to 90 days. We save the first and latest page visits, the latest eligible advertising reference and its campaign details, referring domains, visit times and a count of sessions. This is not a complete page-by-page history. When you submit a form, this can help us connect your inquiry with a later payment and measure advertising results. We do not use your IP address as your customer identity.</p>
+        <p>You can change this choice in Visit-history settings near the top of the page. Declining stops new tracking through this feature and excludes that browser connection from future advertising exports once the withdrawal is saved. A pending message appears if it cannot be saved immediately. Export eligibility also expires 90 days after that browser connection began. Saved visit records and records attached to inquiries remain in our internal reporting history; withdrawal is not deletion. This choice controls the optional visit-history feature, separately from existing website analytics. Form contact information is shared for Google conversion measurement only with the separate permission requested on that form. Google receives hashed contact identifiers where provided; hashing does not make them anonymous. Payment reporting uses payment status, amounts and refunds, without collecting card numbers on this site.</p>
+      </section>
       <article
         className="prose prose-slate max-w-4xl px-4 py-8 mx-auto prose-headings:text-navy"
         dangerouslySetInnerHTML={{ __html: body }}

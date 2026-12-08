@@ -1,3 +1,5 @@
+import { NextRequest } from "next/server";
+import { readId, visitorCookie } from "@/lib/journey-store";
 import { isIP } from "node:net";
 import { checkOrigin, FormError, readLimitedJson, validateSubmission } from "@/lib/native-forms/validation";
 import { formsEnabled, saveSubmission } from "@/lib/native-forms/store";
@@ -13,7 +15,7 @@ export async function POST(request: Request) {
     const forwarded = process.env.VERCEL ? request.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim() : "";
     if (process.env.NODE_ENV === "production" && (!process.env.VERCEL || !forwarded || !isIP(forwarded))) return Response.json({ error: "This form is temporarily unavailable. Please use our existing form.", saveStatus: "not_attempted" }, { status: 503, headers });
     const submission = validateSubmission(await readLimitedJson(request));
-    const id = await saveSubmission(submission, forwarded && isIP(forwarded) ? forwarded : "local-development");
+    const id = await saveSubmission(submission, forwarded && isIP(forwarded) ? forwarded : "local-development", readId(new NextRequest(request.url, { headers: request.headers }).cookies.get(visitorCookie)?.value));
     return Response.json({ id, next: submission.kind === "ordering" ? "/payment/" : null }, { status: 200, headers });
   } catch (error) {
     if (error instanceof FormError) return Response.json({ error: error.message, saveStatus: "rejected" }, { status: error.status, headers: { ...headers, ...(error.status === 429 ? { "Retry-After": "900" } : {}) } });

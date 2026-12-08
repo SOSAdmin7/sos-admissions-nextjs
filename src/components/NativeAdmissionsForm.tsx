@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { flushSync } from "react-dom";
+import { awaitJourneyAttribution } from "@/lib/journey-client";
 import { forms, type FormKind } from "@/lib/native-forms/fields";
 import { MAX_TEXT_LENGTH } from "@/lib/native-forms/validation";
 
@@ -69,10 +70,13 @@ export function NativeAdmissionsForm({ kind, available }: { kind: FormKind; avai
       const serialized = JSON.stringify({ fields, measurementConsent });
       if (uncertain && serialized !== attempt.current.serialized) throw new Error("Please retry with the same answers to avoid sending your information twice.");
       if (attempt.current.serialized !== serialized) attempt.current = { serialized, id: crypto.randomUUID() };
+      await awaitJourneyAttribution();
+      let journeyConsent = false;
+      try { const preference = JSON.parse(localStorage.getItem("sos_measurement_preference_v1") || "null"); journeyConsent = preference?.choice === "yes" && preference.until > Date.now() && /^[a-f0-9]{64}$/.test(preference.token ?? ""); } catch { /* No attribution without a current preference. */ }
       requestStarted = true;
       const response = await fetch("/api/native-forms/", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ kind, id: attempt.current.id, fields, measurementConsent, website: data.get("website") ?? "" }),
+        body: JSON.stringify({ kind, id: attempt.current.id, fields, measurementConsent, journeyConsent, website: data.get("website") ?? "" }),
         signal: AbortSignal.timeout(20000),
       });
       const result = await response.json().catch(() => null);

@@ -14,22 +14,36 @@ export const sessionCookie = "sos_journey_session";
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 export function journeyEnabled() { return (process.env.NODE_ENV !== "production" || (process.env.VERCEL === "1" && process.env.VERCEL_ENV === "production" && process.env.NATIVE_JOURNEY_EDGE_READY === "true")) && process.env.NATIVE_JOURNEY_ENABLED === "true" && (process.env.NATIVE_FORMS_RATE_SECRET?.length ?? 0) >= 32 && (process.env.NATIVE_JOURNEY_COOKIE_SECRET?.length ?? 0) >= 32; }
 export function signId(id: string, ttl: number, now = Date.now()) {
+  return signCapability(id,ttl,now,"journey");
+}
+export function signWithdrawalProof(id:string,ttl:number,now=Date.now()) {
+  return signCapability(id,ttl,now,"withdrawal");
+}
+function signCapability(id:string,ttl:number,now:number,purpose:string) {
   const secret=process.env.NATIVE_JOURNEY_COOKIE_SECRET;
   if(!secret || secret.length<32) throw new Error("JOURNEY_SIGNING_UNAVAILABLE");
   const payload = `${id}.${Math.floor(now / 1000) + ttl}`;
-  return `${payload}.${createHmac("sha256", secret).update("journey:" + payload).digest("hex")}`;
+  return `${payload}.${createHmac("sha256", secret).update(purpose+":" + payload).digest("hex")}`;
 }
 export function readId(value: string | undefined, now = Date.now()): string | undefined {
+  return readCapability(value,now,"journey");
+}
+export function readWithdrawalProof(value:string|undefined,now=Date.now()):string|undefined {
+  return readCapability(value,now,"withdrawal");
+}
+function readCapability(value:string|undefined,now:number,purpose:string):string|undefined {
   // Verification must remain available for withdrawal while capture is disabled.
   if (!value) return;
   const [id, expiry, sig, extra] = value.split(".");
   if (extra || !uuid.test(id ?? "") || !/^\d{10}$/.test(expiry ?? "") || !/^[a-f0-9]{64}$/.test(sig ?? "")) return;
-  if (Number(expiry) * 1000 <= now || Number(expiry) * 1000 > now + (ATTRIBUTION_DAYS * 86400 + 60) * 1000) return;
+  // Expiry ends permission to collect, not the holder's ability to withdraw it.
+  // A withdrawal proof is purpose-bound and cannot authorize collection.
+  if ((purpose !== "withdrawal" && Number(expiry) * 1000 <= now) || Number(expiry) * 1000 > now + (ATTRIBUTION_DAYS * 86400 + 60) * 1000) return;
   // Retain the previous signing key for the 90-day cookie lifetime during rotation.
   // Rate-limit key rotation is independent and cannot strand withdrawal.
   for(const secret of [process.env.NATIVE_JOURNEY_COOKIE_SECRET,process.env.NATIVE_JOURNEY_PREVIOUS_COOKIE_SECRET]){
     if(!secret || secret.length<32)continue;
-    const expected=createHmac("sha256",secret).update(`journey:${id}.${expiry}`).digest();
+    const expected=createHmac("sha256",secret).update(`${purpose}:${id}.${expiry}`).digest();
     if(timingSafeEqual(expected,Buffer.from(sig,"hex")))return id;
   }
 }
@@ -40,10 +54,11 @@ export function consentIdentity(token:unknown):string|undefined {
   const hash=createHash("sha256").update("consent-generation:"+token).digest("hex");
   return `${hash.slice(0,8)}-${hash.slice(8,12)}-4${hash.slice(13,16)}-8${hash.slice(17,20)}-${hash.slice(20,32)}`;
 }
-export async function revokeVisit(id:string,ip:string) {
+export async function revokeVisit(id:string,ip:string,admitUnknown:()=>Promise<boolean>=async()=>false) {
   const pool=getVisitPool();
   const existing=await pool.query("UPDATE native_journey_visitors SET revoked_at=COALESCE(revoked_at,now()),updated_at=now() WHERE id=$1 RETURNING id",[id]);
   if(existing.rowCount)return;
+  if(!await admitUnknown())throw new Error("WITHDRAWAL_ADMISSION_LIMIT");
   // Unknown generations need a tombstone for the first-request race. Bound new
   // tombstones without ever rate-limiting withdrawal of an existing identity.
   const bucket=createHmac("sha256",process.env.NATIVE_FORMS_RATE_SECRET!).update("withdrawal:"+ip).digest("hex");
@@ -56,7 +71,7 @@ export async function revokeVisit(id:string,ip:string) {
     VALUES($1,$2::jsonb,$2::jsonb,now()) ON CONFLICT(id) DO UPDATE
     SET revoked_at=COALESCE(native_journey_visitors.revoked_at,now()),updated_at=now()`,[id,touch]);
 }
-export async function recordVisit(visitor: string | undefined, session: string | undefined, input: unknown, ip: string) {
+export async function recordVisit(visitor: string | undefined, session: string | undefined, input: unknown, ip: string, priorId?:string) {
   const touch = cleanTouch(input);
   const id = visitor ?? randomUUID(), sessionId = session ?? randomUUID();
   const pool = getVisitPool(), client = await pool.connect();
@@ -67,6 +82,9 @@ export async function recordVisit(visitor: string | undefined, session: string |
       ON CONFLICT(bucket,window_start) DO UPDATE SET attempts=native_form_rate_limits.attempts+1 RETURNING attempts`, [bucket]);
     if (rate.rows[0].attempts > 90) throw new Error("VISIT_LIMIT");
     await client.query("BEGIN");
+    // Serialize a visitor across server instances before observing the clock.
+    // Otherwise a delayed first save can overwrite a later visit's chronology.
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",["journey:"+id]);
     // Visits and submissions share the database clock for cutoff comparisons.
     const clock=await client.query("SELECT clock_timestamp() AS observed_at");
     touch.at=new Date(clock.rows[0].observed_at).toISOString();
@@ -74,6 +92,12 @@ export async function recordVisit(visitor: string | undefined, session: string |
       const previous = await client.query("SELECT revoked_at,first_seen_at FROM native_journey_visitors WHERE id=$1", [visitor]);
       if (previous.rows[0]?.revoked_at) throw new Error("CONSENT_REVOKED");
       if(previous.rows[0] && Date.parse(touch.at)-new Date(previous.rows[0].first_seen_at).getTime()>=ATTRIBUTION_DAYS*86400000)throw new Error("CONSENT_EXPIRED");
+      // Only the first save of a new explicit opt-in can supersede its observed
+      // predecessor. A stale request for an existing generation cannot revoke
+      // a later opt-in. Both changes commit together before the new cookie.
+      if(!previous.rowCount && priorId && priorId!==visitor) {
+        await client.query("UPDATE native_journey_visitors SET revoked_at=COALESCE(revoked_at,now()),updated_at=now() WHERE id=$1",[priorId]);
+      }
     }
     // A fresh explicit opt-in has a different identity. Click references belong to the
     // browser that first observed them; copied URLs cannot backdate another browser.

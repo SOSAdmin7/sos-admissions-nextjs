@@ -11,6 +11,7 @@ test('optional visit budget rejects before database work and fails closed',async
   assert.equal(await visitBudgetAllows(request,check as any),false);assert.equal(called,1);
   assert.equal(await visitBudgetAllows(request,async()=>{throw Error('outage')}),false);
   assert.equal(await visitBudgetAllows(request,async()=>({rateLimited:false}) as any),true);
+  assert.equal(await visitBudgetAllows(request,async()=>({rateLimited:false,error:'not-found'}) as any),false);
   process.env.VERCEL_REGION='sfo1';assert.equal(await visitBudgetAllows(request,check as any),false);assert.equal(called,1);
   process.env.VERCEL_ENV='preview';assert.equal(journeyEnabled(),false);
   process.env.VERCEL_ENV='production';process.env.NATIVE_JOURNEY_EDGE_READY='false';assert.equal(journeyEnabled(),false);

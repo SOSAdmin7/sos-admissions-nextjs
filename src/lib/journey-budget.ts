@@ -4,6 +4,9 @@ import { checkRateLimit } from "@vercel/firewall";
 export async function visitBudgetAllows(request:Request,check=checkRateLimit){
   if(process.env.NODE_ENV!=="production")return true;
   if(process.env.VERCEL!=="1" || process.env.VERCEL_ENV!=="production" || process.env.VERCEL_REGION!=="iad1" || process.env.NATIVE_JOURNEY_EDGE_READY!=="true")return false;
-  try{return !(await check("sos-journey-global",{request,rateLimitKey:"all-optional-visits",timeout:1000})).rateLimited;}
+  try{
+    const result=await check("sos-journey-global",{request,rateLimitKey:"all-optional-visits",timeout:1000});
+    return !result.rateLimited && !result.error;
+  }
   catch{return false;}
 }

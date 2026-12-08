@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { NextRequest } from "next/server";
-import { getPool } from "@/lib/native-forms/store";
+import { getReportingExportPool } from "@/lib/reporting-export-store";
 export const runtime="nodejs";
 export const dynamic="force-dynamic";
 const headers={"Cache-Control":"private, no-store","X-Robots-Tag":"noindex, nofollow"};
@@ -14,10 +14,13 @@ export async function GET(request:NextRequest){
   const after=request.nextUrl.searchParams.get("after")??"00000000-0000-0000-0000-000000000000";
   if(!["visitors","submissions"].includes(kind??"") || !validUuid.test(after) || (id!==null && (!validUuid.test(id) || kind!=="submissions" || request.nextUrl.searchParams.has("after"))))return Response.json({error:"Invalid cursor"},{status:400,headers});
   try{
-    const rows=kind==="visitors" ? (await getPool().query(`SELECT v.id,v.first_touch,v.last_touch,v.ad_touch,v.first_seen_at,v.last_seen_at,v.revoked_at,
+    const rows=kind==="visitors" ? (await getReportingExportPool().query(`SELECT v.id,v.first_touch,v.last_touch,v.ad_touch,v.first_seen_at,v.last_seen_at,v.revoked_at,
       (SELECT count(*)::int FROM native_journey_sessions s WHERE s.visitor_id=v.id) AS sessions
-      FROM native_journey_visitors v WHERE v.id>$1::uuid ORDER BY v.id LIMIT 100`,[after])).rows
-      : (await getPool().query(`SELECT s.id,s.kind,s.created_at,s.measurement_consent,s.fields->>'Field4' AS email,
+      FROM native_journey_visitors v WHERE v.id>$1::uuid
+      AND (EXISTS(SELECT 1 FROM native_journey_sessions s WHERE s.visitor_id=v.id)
+        OR EXISTS(SELECT 1 FROM native_form_attribution a WHERE a.visitor_id=v.id))
+      ORDER BY v.id LIMIT 100`,[after])).rows
+      : (await getReportingExportPool().query(`SELECT s.id,s.kind,s.created_at,s.measurement_consent,s.fields->>'Field4' AS email,
       s.fields->>'Field323' AS name,CASE WHEN s.kind='ordering' THEN s.fields->>'Field326' ELSE s.fields->>'Field8' END AS phone,
       a.visitor_id,a.snapshot,v.revoked_at FROM native_form_submissions s
       LEFT JOIN native_form_attribution a ON a.submission_id=s.id LEFT JOIN native_journey_visitors v ON v.id=a.visitor_id

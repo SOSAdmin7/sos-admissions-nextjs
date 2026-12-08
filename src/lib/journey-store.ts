@@ -121,7 +121,7 @@ export async function recordVisit(visitor: string | undefined, session: string |
         ad_touch=CASE WHEN native_journey_visitors.ad_touch IS NULL OR (EXCLUDED.ad_touch->>'at')::timestamptz>(native_journey_visitors.ad_touch->>'at')::timestamptz THEN COALESCE(EXCLUDED.ad_touch,native_journey_visitors.ad_touch) ELSE native_journey_visitors.ad_touch END,last_seen_at=EXCLUDED.first_seen_at,updated_at=now()
       WHERE native_journey_visitors.revoked_at IS NULL AND native_journey_visitors.first_seen_at > EXCLUDED.first_seen_at - interval '90 days' RETURNING id,first_seen_at`,[id,JSON.stringify(touch),adTouch?JSON.stringify(adTouch):null,touch.at]);
     if (!saved.rowCount) throw new Error("CONSENT_REVOKED");
-    await client.query(`INSERT INTO native_journey_sessions(id,visitor_id) VALUES($1,$2) ON CONFLICT(id) DO NOTHING`,[sessionId,id]);
+    await client.query(`INSERT INTO native_journey_sessions(id,visitor_id,started_at) VALUES($1,$2,$3) ON CONFLICT(id) DO NOTHING`,[sessionId,id,touch.at]);
     await client.query("COMMIT"); return { id, sessionId, remainingSeconds:Math.max(1,Math.floor((new Date(saved.rows[0].first_seen_at).getTime()+ATTRIBUTION_DAYS*86400000-Date.parse(touch.at))/1000)) };
   } catch(error) { await client.query("ROLLBACK").catch(()=>undefined); throw error; }
   finally { client.release(); }

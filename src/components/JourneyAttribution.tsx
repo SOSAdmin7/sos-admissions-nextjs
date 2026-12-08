@@ -15,6 +15,8 @@ export function JourneyAttribution() {
   const [captureEnabled,setCaptureEnabled]=useState(false),[visitFailed,setVisitFailed]=useState(false),[retry,setRetry]=useState(0);
   const acknowledgedWithdrawal=useRef<string|null>(null);
   const [hasIdentity,setHasIdentity]=useState(false);
+  const [withdrawalProof,setWithdrawalProof]=useState<string|null|undefined>();
+  const fallbackProof=useRef<string|null|undefined>(undefined);
   const expiresAt=useRef(0),memoryOnly=useRef(false),consentToken=useRef<string|undefined>(undefined);
   const chain=useRef(Promise.resolve()),currentChoice=useRef<string|null>(null),active=useRef<AbortController|null>(null);
   useEffect(()=>{
@@ -23,7 +25,7 @@ export function JourneyAttribution() {
       try{
         const response=await fetch("/api/journey/",{cache:"no-store",signal:AbortSignal.any([controller.signal,AbortSignal.timeout(5000)])});
         const body=response.ok?await response.json():null;
-        if(!stopped){setCaptureEnabled(body?.enabled===true);setHasIdentity(body?.hasIdentity===true);}
+        if(!stopped){setCaptureEnabled(body?.enabled===true);setHasIdentity(body?.hasIdentity===true);if(body)setWithdrawalProof(typeof body.withdrawalProof==="string"?body.withdrawalProof:null);}
       }catch{if(!stopped)setCaptureEnabled(false);}
     };
     void check();const visible=()=>{if(document.visibilityState==="visible")void check();};
@@ -66,6 +68,9 @@ export function JourneyAttribution() {
   useEffect(()=>{
     if(!ready || choice!=="no")return;
     const token=consentToken.current;
+    if(!token && fallbackProof.current===undefined)fallbackProof.current=withdrawalProof;
+    const proof=fallbackProof.current;
+    if(!token && proof===undefined){setWithdrawPending(true);return;}
     if(acknowledgedWithdrawal.current===(token??"cookie")){setWithdrawPending(false);return;}
     let cancelled=false,inFlight=false,attempts=0,timer:ReturnType<typeof setTimeout>|undefined;
     setWithdrawPending(true);
@@ -74,7 +79,7 @@ export function JourneyAttribution() {
       inFlight=true;attempts++;
       chain.current=chain.current.then(async()=>{
         let acknowledged=false;
-        try {acknowledged=(await fetch("/api/journey/",{method:"DELETE",headers:token?{"x-sos-consent-generation":token}:{},signal:AbortSignal.timeout(5000)})).ok;}
+        try {acknowledged=(await fetch("/api/journey/",{method:"DELETE",headers:token?{"x-sos-consent-generation":token}:proof?{"x-sos-withdrawal-proof":proof}:{},signal:AbortSignal.timeout(5000)})).ok;}
         catch {/* A missing response must not be reported as a saved withdrawal. */}
         inFlight=false;
         if(acknowledged){
@@ -91,17 +96,19 @@ export function JourneyAttribution() {
     const resume=()=>{if(acknowledgedWithdrawal.current!==(token??"cookie") && !inFlight && document.visibilityState==="visible"){attempts=0;attempt();}};
     attempt();addEventListener("online",resume);document.addEventListener("visibilitychange",resume);
     return ()=>{cancelled=true;clearTimeout(timer);removeEventListener("online",resume);document.removeEventListener("visibilitychange",resume);};
-  },[choice,path,search,ready]);
+  },[choice,path,search,ready,withdrawalProof]);
   function choose(value:string){
-    if(value==="yes" && (currentChoice.current!=="yes" || !consentToken.current || Date.now()>=expiresAt.current))consentToken.current=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");
+    if(value==="no" && !consentToken.current)fallbackProof.current=withdrawalProof;
+    const renew=value!=="yes" || currentChoice.current!=="yes" || !consentToken.current || Date.now()>=expiresAt.current;
+    if(value==="yes" && renew)consentToken.current=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");
     currentChoice.current=value;active.current?.abort();setChoice(value);setOpen(false);setVisitFailed(false);
-    expiresAt.current=Date.now()+90*86400000;
+    if(renew)expiresAt.current=Date.now()+90*86400000;
     try{localStorage.setItem(key,JSON.stringify({choice:value,until:expiresAt.current,token:consentToken.current}));memoryOnly.current=false;}catch{memoryOnly.current=true;}
   }
   if(!ready || (!captureEnabled && choice===null && !hasIdentity))return null;
   // In normal document flow: never cover form fields, the submit button or footer.
   return <div role="region" aria-label="Optional visit history" className="mx-3 my-3 rounded-lg border border-slate-300 bg-white p-3 text-sm text-slate-800">
-    {(choice!==null || !captureEnabled) && !open ? <button type="button" className="underline" onClick={()=>setOpen(true)}>Visit-history settings</button> : <>{!captureEnabled && <p>Visit-history capture is paused or unavailable. You can still decline to withdraw permission for previously linked visits.</p>}<p>Allow SOS Admissions to remember your visits and connect them to inquiries and purchases? This optional visit-history feature is separate from existing website analytics. <a className="underline" href="/privacy-policy/">Privacy policy</a></p><div className="mt-2 flex gap-3"><button type="button" className="rounded bg-navy px-3 py-2 text-white" disabled={!captureEnabled || withdrawPending} onClick={()=>choose("yes")}>Allow</button><button type="button" className="rounded border border-slate-400 px-3 py-2" onClick={()=>choose("no")}>Decline</button></div></>}
+    {(choice!==null || !captureEnabled) && !open ? <button type="button" className="underline" aria-expanded={open} onClick={()=>setOpen(true)}>Visit-history settings</button> : <>{!captureEnabled && <p>Visit-history capture is paused or unavailable. You can still decline to withdraw permission for previously linked visits.</p>}<p>Allow SOS Admissions to remember your visits and connect them to inquiries and purchases? This optional visit-history feature is separate from existing website analytics. <a className="underline" href="/privacy-policy/">Privacy policy</a></p><div className="mt-2 flex gap-3"><button type="button" className="rounded bg-navy px-3 py-2 text-white" disabled={!captureEnabled || withdrawPending} onClick={()=>choose("yes")}>Allow</button><button type="button" className="rounded border border-slate-400 px-3 py-2" onClick={()=>choose("no")}>Decline</button></div></>}
     {choice==="yes" && visitFailed && <p role="status">This visit could not be saved. You can continue browsing or <button type="button" className="underline" onClick={()=>setRetry(n=>n+1)}>retry saving this visit</button>.</p>}
     {choice==="no" && withdrawPending && <p role="status">New visit tracking is off. We’re still saving your withdrawal for previously linked visits; we’ll retry automatically while this page is open.</p>}
   </div>;

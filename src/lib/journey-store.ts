@@ -12,7 +12,7 @@ import { ATTRIBUTION_DAYS, cleanTouch } from "./attribution";
 export const visitorCookie = "sos_journey";
 export const sessionCookie = "sos_journey_session";
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
-export function journeyEnabled() { return process.env.NATIVE_JOURNEY_ENABLED === "true" && (process.env.NATIVE_FORMS_RATE_SECRET?.length ?? 0) >= 32 && (process.env.NATIVE_JOURNEY_COOKIE_SECRET?.length ?? 0) >= 32; }
+export function journeyEnabled() { return (process.env.NODE_ENV !== "production" || (process.env.VERCEL === "1" && process.env.VERCEL_ENV === "production" && process.env.NATIVE_JOURNEY_EDGE_READY === "true")) && process.env.NATIVE_JOURNEY_ENABLED === "true" && (process.env.NATIVE_FORMS_RATE_SECRET?.length ?? 0) >= 32 && (process.env.NATIVE_JOURNEY_COOKIE_SECRET?.length ?? 0) >= 32; }
 export function signId(id: string, ttl: number, now = Date.now()) {
   const secret=process.env.NATIVE_JOURNEY_COOKIE_SECRET;
   if(!secret || secret.length<32) throw new Error("JOURNEY_SIGNING_UNAVAILABLE");
@@ -71,8 +71,9 @@ export async function recordVisit(visitor: string | undefined, session: string |
     const clock=await client.query("SELECT clock_timestamp() AS observed_at");
     touch.at=new Date(clock.rows[0].observed_at).toISOString();
     if (visitor) {
-      const previous = await client.query("SELECT revoked_at FROM native_journey_visitors WHERE id=$1", [visitor]);
+      const previous = await client.query("SELECT revoked_at,first_seen_at FROM native_journey_visitors WHERE id=$1", [visitor]);
       if (previous.rows[0]?.revoked_at) throw new Error("CONSENT_REVOKED");
+      if(previous.rows[0] && Date.parse(touch.at)-new Date(previous.rows[0].first_seen_at).getTime()>=ATTRIBUTION_DAYS*86400000)throw new Error("CONSENT_EXPIRED");
     }
     // A fresh explicit opt-in has a different identity. Click references belong to the
     // browser that first observed them; copied URLs cannot backdate another browser.
@@ -92,10 +93,10 @@ export async function recordVisit(visitor: string | undefined, session: string |
       VALUES($1,$2::jsonb,$2::jsonb,$3::jsonb,$4,$4)
       ON CONFLICT(id) DO UPDATE SET last_touch=EXCLUDED.last_touch,
         ad_touch=CASE WHEN native_journey_visitors.ad_touch IS NULL OR (EXCLUDED.ad_touch->>'at')::timestamptz>(native_journey_visitors.ad_touch->>'at')::timestamptz THEN COALESCE(EXCLUDED.ad_touch,native_journey_visitors.ad_touch) ELSE native_journey_visitors.ad_touch END,last_seen_at=EXCLUDED.first_seen_at,updated_at=now()
-      WHERE native_journey_visitors.revoked_at IS NULL RETURNING id`,[id,JSON.stringify(touch),adTouch?JSON.stringify(adTouch):null,touch.at]);
+      WHERE native_journey_visitors.revoked_at IS NULL AND native_journey_visitors.first_seen_at > EXCLUDED.first_seen_at - interval '90 days' RETURNING id,first_seen_at`,[id,JSON.stringify(touch),adTouch?JSON.stringify(adTouch):null,touch.at]);
     if (!saved.rowCount) throw new Error("CONSENT_REVOKED");
     await client.query(`INSERT INTO native_journey_sessions(id,visitor_id) VALUES($1,$2) ON CONFLICT(id) DO NOTHING`,[sessionId,id]);
-    await client.query("COMMIT"); return { id, sessionId };
+    await client.query("COMMIT"); return { id, sessionId, remainingSeconds:Math.max(1,Math.floor((new Date(saved.rows[0].first_seen_at).getTime()+ATTRIBUTION_DAYS*86400000-Date.parse(touch.at))/1000)) };
   } catch(error) { await client.query("ROLLBACK").catch(()=>undefined); throw error; }
   finally { client.release(); }
 }

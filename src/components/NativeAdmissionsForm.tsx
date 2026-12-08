@@ -70,9 +70,12 @@ export function NativeAdmissionsForm({ kind, available }: { kind: FormKind; avai
       const serialized = JSON.stringify({ fields, measurementConsent });
       if (uncertain && serialized !== attempt.current.serialized) throw new Error("Please retry with the same answers to avoid sending your information twice.");
       if (attempt.current.serialized !== serialized) attempt.current = { serialized, id: crypto.randomUUID() };
-      await awaitJourneyAttribution();
-      let journeyConsent = false, journeyToken: string | undefined;
-      try { const preference = JSON.parse(localStorage.getItem("sos_measurement_preference_v1") || "null"); journeyConsent = preference?.choice === "yes" && preference.until > Date.now() && /^[a-f0-9]{64}$/.test(preference.token ?? ""); if(journeyConsent)journeyToken=preference.token; } catch { /* No attribution without a current preference. */ }
+      const currentJourneyToken=()=>{
+        try { const preference=JSON.parse(localStorage.getItem("sos_measurement_preference_v1")||"null"); return preference?.choice==="yes" && preference.until>Date.now() && /^[a-f0-9]{64}$/.test(preference.token??"") ? preference.token as string : undefined; }
+        catch { return undefined; }
+      };
+      await awaitJourneyAttribution(!!currentJourneyToken());
+      const journeyToken=currentJourneyToken(), journeyConsent=!!journeyToken;
       requestStarted = true;
       const response = await fetch("/api/native-forms/", {
         method: "POST", headers: { "Content-Type": "application/json" },

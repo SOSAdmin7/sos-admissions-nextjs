@@ -6,3 +6,9 @@ test('intake waits for the pending visit response and continues after tracking f
  const wait=awaitJourneyAttribution().then(()=>{intake=true});await new Promise(r=>setTimeout(r,10));assert.equal(intake,false);resolve();await wait;assert.equal(intake,true);
  setJourneyPending(Promise.reject(new Error('optional tracking unavailable')));await assert.doesNotReject(awaitJourneyAttribution());
 });
+
+test('declined permission skips unresolved optional tracking',async()=>{
+ setJourneyPending(new Promise(()=>{}));
+ const result=await Promise.race([awaitJourneyAttribution(false).then(()=>true),new Promise<boolean>(resolve=>setTimeout(()=>resolve(false),50))]);
+ assert.equal(result,true);setJourneyPending(Promise.resolve());
+});

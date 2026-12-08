@@ -20,7 +20,8 @@ export function signWithdrawalProof(id:string,ttl:number,now=Date.now()) {
   return signCapability(id,ttl,now,"withdrawal");
 }
 function signCapability(id:string,ttl:number,now:number,purpose:string) {
-  const secret=process.env.NATIVE_JOURNEY_COOKIE_SECRET;
+  const current=process.env.NATIVE_JOURNEY_COOKIE_SECRET;
+  const secret=current && current.length>=32 ? current : purpose==="withdrawal" ? process.env.NATIVE_JOURNEY_PREVIOUS_COOKIE_SECRET : undefined;
   if(!secret || secret.length<32) throw new Error("JOURNEY_SIGNING_UNAVAILABLE");
   const payload = `${id}.${Math.floor(now / 1000) + ttl}`;
   return `${payload}.${createHmac("sha256", secret).update(purpose+":" + payload).digest("hex")}`;

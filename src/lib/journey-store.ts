@@ -54,13 +54,15 @@ export function consentIdentity(token:unknown):string|undefined {
   const hash=createHash("sha256").update("consent-generation:"+token).digest("hex");
   return `${hash.slice(0,8)}-${hash.slice(8,12)}-4${hash.slice(13,16)}-8${hash.slice(17,20)}-${hash.slice(20,32)}`;
 }
-export async function revokeVisit(id:string,ip:string,admitUnknown:()=>Promise<boolean>=async()=>false) {
+export async function revokeVisit(id:string,ip:string,admitUnknown:()=>Promise<boolean>=async()=>false,admitWithdrawal:()=>Promise<boolean>=async()=>false) {
+  // Admission precedes even a lookup: random identities must not consume DB work.
+  if(!await admitWithdrawal())throw new Error("WITHDRAWAL_RESERVE_LIMIT");
   const pool=getVisitPool();
   const existing=await pool.query("UPDATE native_journey_visitors SET revoked_at=COALESCE(revoked_at,now()),updated_at=now() WHERE id=$1 RETURNING id",[id]);
   if(existing.rowCount)return;
   if(!await admitUnknown())throw new Error("WITHDRAWAL_ADMISSION_LIMIT");
   // Unknown generations need a tombstone for the first-request race. Bound new
-  // tombstones without ever rate-limiting withdrawal of an existing identity.
+  // tombstones separately from the reserved withdrawal request budget.
   const bucket=createHmac("sha256",process.env.NATIVE_FORMS_RATE_SECRET!).update("withdrawal:"+ip).digest("hex");
   const rate=await pool.query(`INSERT INTO native_form_rate_limits(bucket,window_start,attempts)
     VALUES($1,date_bin('15 minutes',now(),'2026-01-01'::timestamptz),1)

@@ -90,10 +90,10 @@ export async function saveSubmission(submission: Submission, ip: string, visitor
           await client.query("SET LOCAL lock_timeout='250ms'; SET LOCAL statement_timeout='500ms'");
           await client.query(`INSERT INTO native_form_attribution(submission_id,visitor_id,snapshot)
           SELECT $1,v.id,jsonb_build_object('firstTouch',v.first_touch,
-            'lastTouch',CASE WHEN (v.last_touch->>'at')::timestamptz<=f.created_at THEN v.last_touch ELSE v.first_touch END,
+            'lastTouch',CASE WHEN (v.last_touch->>'at')::timestamptz<=f.created_at THEN v.last_touch ELSE NULL END,
             'adTouch',CASE WHEN (v.ad_touch->>'at')::timestamptz<=f.created_at THEN v.ad_touch ELSE NULL END,
             'firstSeenAt',v.first_seen_at,
-            'lastSeenAt',CASE WHEN (v.last_touch->>'at')::timestamptz<=f.created_at THEN (v.last_touch->>'at')::timestamptz ELSE v.first_seen_at END,
+            'lastSeenAt',CASE WHEN (v.last_touch->>'at')::timestamptz<=f.created_at THEN (v.last_touch->>'at')::timestamptz ELSE NULL END,
             'sessions',(SELECT count(*) FROM native_journey_sessions s WHERE s.visitor_id=v.id AND s.started_at<=f.created_at))
           FROM native_journey_visitors v CROSS JOIN native_form_submissions f
           WHERE f.id=$1 AND v.id=$2 AND v.revoked_at IS NULL AND v.first_seen_at<=f.created_at

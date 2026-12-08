@@ -1,6 +1,6 @@
 import { isIP } from "node:net";
 import { NextRequest, NextResponse } from "next/server";
-import { visitBudgetAllows } from "@/lib/journey-budget";
+import { visitBudgetAllows, withdrawalBudgetAllows } from "@/lib/journey-budget";
 import { checkOrigin } from "@/lib/native-forms/validation";
 import { consentIdentity, revokeVisit, journeyEnabled, readId, readWithdrawalProof, signWithdrawalProof, recordVisit, signId, visitorCookie, sessionCookie } from "@/lib/journey-store";
 export const runtime = "nodejs";
@@ -55,7 +55,7 @@ export async function DELETE(request:NextRequest) {
     const ip=process.env.VERCEL === "1" ? request.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim() : "127.0.0.1";
     if(!ip || !isIP(ip) || (process.env.NODE_ENV==="production" && process.env.VERCEL!=="1"))throw new Error();
     for(const id of new Set([proofId,tokenId].filter((value):value is string=>!!value))) {
-      await revokeVisit(id,ip,()=>visitBudgetAllows(request));
+      await revokeVisit(id,ip,()=>visitBudgetAllows(request),()=>withdrawalBudgetAllows(request));
     }
     const response=NextResponse.json({saved:true},{headers});
     // Never target or clear whichever cookie happens to arrive later. The

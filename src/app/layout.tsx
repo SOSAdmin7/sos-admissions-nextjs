@@ -1,3 +1,5 @@
+import { Suspense } from "react";
+import { JourneyAttribution } from "@/components/JourneyAttribution";
 import type { Metadata, Viewport } from "next";
 import { Inter } from "next/font/google";
 import "./globals.css";
@@ -107,6 +109,7 @@ export default function RootLayout({
         <GTMScript />
         <SiteInteractions />
         <Header />
+        <Suspense fallback={null}><JourneyAttribution /></Suspense>
         <main className="flex-1">{children}</main>
         <Footer />
       </body>

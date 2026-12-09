@@ -55,7 +55,7 @@ export function formsEnabled() {
   } catch { return false; }
 }
 
-export async function saveSubmission(submission: Submission, ip: string) {
+export async function saveSubmission(submission: Submission, ip: string, visitorId?: string) {
   const digest = createHash("sha256").update(JSON.stringify({ kind: submission.kind, fields: submission.fields, measurementConsent: submission.measurementConsent })).digest("hex");
   const bucket = createHmac("sha256", process.env.NATIVE_FORMS_RATE_SECRET!).update(ip || "unknown").digest("hex");
   const client = await getPool().connect();
@@ -84,6 +84,29 @@ export async function saveSubmission(submission: Submission, ip: string) {
       await client.query(`INSERT INTO native_form_notifications (submission_id, recipient)
         VALUES ($1, 'ai@sosadmissions.com'), ($1, 'joseph.ingam@sosadmissions.com')`, [submission.id]);
     }
+      // Attribution is accepted only with the initial insert. A retry cannot
+      // add or replace consent/identity. Failed optional capture stays unknown.
+      if (saved.rowCount === 1 && submission.journeyConsent && visitorId && process.env.NATIVE_JOURNEY_ENABLED === "true") {
+        await client.query("SAVEPOINT optional_attribution");
+        try {
+          await client.query("SET LOCAL lock_timeout='250ms'; SET LOCAL statement_timeout='500ms'");
+          await client.query(`INSERT INTO native_form_attribution(submission_id,visitor_id,snapshot)
+          SELECT $1,v.id,jsonb_build_object('firstTouch',v.first_touch,
+            'lastTouch',CASE WHEN (v.last_touch->>'at')::timestamptz<=f.created_at THEN v.last_touch ELSE NULL END,
+            'adTouch',CASE WHEN (v.ad_touch->>'at')::timestamptz<=f.created_at THEN v.ad_touch ELSE NULL END,
+            'firstSeenAt',v.first_seen_at,
+            'lastSeenAt',CASE WHEN (v.last_touch->>'at')::timestamptz<=f.created_at THEN (v.last_touch->>'at')::timestamptz ELSE NULL END,
+            'sessions',(SELECT count(*) FROM native_journey_sessions s WHERE s.visitor_id=v.id AND s.started_at<=f.created_at))
+          FROM native_journey_visitors v CROSS JOIN native_form_submissions f
+          WHERE f.id=$1 AND v.id=$2 AND v.revoked_at IS NULL AND v.first_seen_at<=f.created_at
+          ON CONFLICT(submission_id) DO NOTHING`,[submission.id,visitorId]);
+          await client.query("SET LOCAL lock_timeout='0'; SET LOCAL statement_timeout='8000ms'");
+        } catch {
+          await client.query("ROLLBACK TO SAVEPOINT optional_attribution");
+          console.error("Optional form attribution unavailable");
+        }
+        await client.query("RELEASE SAVEPOINT optional_attribution");
+      }
     await client.query("COMMIT");
     return submission.id;
   } catch (error) {

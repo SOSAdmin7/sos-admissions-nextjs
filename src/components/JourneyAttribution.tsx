@@ -12,6 +12,7 @@ function storedChoice(){
 export function JourneyAttribution() {
   const path=usePathname(), search=useSearchParams().toString();
   const [choice,setChoice]=useState<string|null>(null),[ready,setReady]=useState(false),[open,setOpen]=useState(false);
+  const focusMainAfterChoice = useRef(false);
   const settingsButton=useRef<HTMLButtonElement>(null);
   const [withdrawPending,setWithdrawPending]=useState(false);
   const [captureEnabled,setCaptureEnabled]=useState(false),[visitFailed,setVisitFailed]=useState(false),[retry,setRetry]=useState(0);
@@ -101,7 +102,14 @@ export function JourneyAttribution() {
     attempt();addEventListener("online",resume);document.addEventListener("visibilitychange",resume);
     return ()=>{cancelled=true;clearTimeout(timer);removeEventListener("online",resume);document.removeEventListener("visibilitychange",resume);};
   },[choice,path,search,ready,withdrawalProof]);
+  useEffect(() => {
+    if (focusMainAfterChoice.current) {
+      focusMainAfterChoice.current = false;
+      document.querySelector("main")?.focus({ preventScroll: true });
+    }
+  }, [choice]);
   function choose(value:string){
+    focusMainAfterChoice.current = choice === null && captureEnabled;
     if(value==="no")fallbackProof.current=withdrawalProof;
     const renew=value!=="yes" || currentChoice.current!=="yes" || !consentToken.current || Date.now()>=expiresAt.current;
     if(value==="yes" && renew)consentToken.current=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");
@@ -116,7 +124,7 @@ export function JourneyAttribution() {
   const consentOptions = (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
       <p className="min-w-0 flex-1 basis-64">
-        Allow SOS to remember visits, link them to inquiries and purchases, and measure which Google ads led to them?
+        Allow SOS to remember visits and link them to inquiries, purchases and Google ads? Existing analytics are separate.
         {" "}<a className="underline underline-offset-2" href="/privacy-policy/">Privacy policy</a>
       </p>
       <div className="flex gap-2">
@@ -141,7 +149,6 @@ export function JourneyAttribution() {
       <div id="visit-history-options" hidden={!open} className="max-w-3xl pb-3">
         <p className="mb-2">
           {choice === "yes" ? "Your preference is Allow." : choice === "no" ? "Your preference is Decline." : "Optional visit history is off."}
-          {" "}This preference is separate from existing website analytics.
         </p>
         {!captureEnabled && <p className="mb-2">Visit history is paused or unavailable. You can still decline to withdraw permission.</p>}
         {consentOptions}

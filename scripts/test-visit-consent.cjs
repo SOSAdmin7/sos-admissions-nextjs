@@ -13,8 +13,10 @@ async function run() {
   const preferences = new Map();
   const footer = {};
   const events = new EventTarget();
+  let mainFocused = false;
   const document = Object.assign(new EventTarget(), {
     referrer: '', visibilityState: 'visible',
+    querySelector: selector => selector === 'main' ? { focus: () => { mainFocused = true; } } : null,
     getElementById: id => id === 'visit-history-settings' ? footer : null,
   });
   const mocks = {
@@ -61,6 +63,7 @@ async function run() {
     assert.ok(requests.every(method => method === 'GET'), 'ignoring the prompt across routes sends no visit');
     assert.equal(preferences.size, 0);
     await click(tree.root, 'Allow');
+    assert.equal(mainFocused, true);
     assert.equal(requests.filter(method => method === 'POST').length, 1);
     let settings = tree.root.findByType('footer');
     assert.equal(settings.findByProps({ 'aria-controls': 'visit-history-options' }).props['aria-expanded'], false);

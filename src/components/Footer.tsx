@@ -178,6 +178,8 @@ export default function Footer() {
           </p>
         </div>
 
+        <div id="visit-history-settings" />
+
         {/* Bottom Bar */}
         <div className="border-t border-gray-700 pt-8 flex flex-col md:flex-row items-center justify-between gap-4">
           <p className="text-white text-sm">

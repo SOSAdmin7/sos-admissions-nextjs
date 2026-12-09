@@ -110,7 +110,7 @@ export default function RootLayout({
         <SiteInteractions />
         <Header />
         <Suspense fallback={null}><JourneyAttribution /></Suspense>
-        <main className="flex-1">{children}</main>
+        <main tabIndex={-1} className="flex-1">{children}</main>
         <Footer />
       </body>
     </html>

@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { usePathname, useSearchParams } from "next/navigation";
 import { setJourneyPending } from "@/lib/journey-client";
 import { campaignKeys } from "@/lib/attribution";
@@ -11,6 +12,7 @@ function storedChoice(){
 export function JourneyAttribution() {
   const path=usePathname(), search=useSearchParams().toString();
   const [choice,setChoice]=useState<string|null>(null),[ready,setReady]=useState(false),[open,setOpen]=useState(false);
+  const settingsButton=useRef<HTMLButtonElement>(null);
   const [withdrawPending,setWithdrawPending]=useState(false);
   const [captureEnabled,setCaptureEnabled]=useState(false),[visitFailed,setVisitFailed]=useState(false),[retry,setRetry]=useState(0);
   const acknowledgedWithdrawal=useRef<string|null>(null);
@@ -106,12 +108,47 @@ export function JourneyAttribution() {
     currentChoice.current=value;active.current?.abort();setChoice(value);setOpen(false);setVisitFailed(false);
     if(renew)expiresAt.current=Date.now()+90*86400000;
     try{localStorage.setItem(key,JSON.stringify({choice:value,until:expiresAt.current,token:consentToken.current}));memoryOnly.current=false;}catch{memoryOnly.current=true;}
+    settingsButton.current?.focus();
   }
   if(!ready || (!captureEnabled && choice===null && !hasIdentity))return null;
-  // In normal document flow: never cover form fields, the submit button or footer.
-  return <div role="region" aria-label="Optional visit history" className="mx-3 my-3 rounded-lg border border-slate-300 bg-white p-3 text-sm text-slate-800">
-    {(choice!==null || !captureEnabled) && !open ? <button type="button" className="underline" aria-expanded={open} onClick={()=>setOpen(true)}>Visit-history settings</button> : <>{!captureEnabled && <p>Visit-history capture is paused or unavailable. You can still decline to withdraw permission for previously linked visits.</p>}<p>Allow SOS Admissions to remember your visits and connect them to inquiries and purchases, including measuring which Google ads led to them? This optional visit-history feature is separate from existing website analytics. <a className="underline" href="/privacy-policy/">Privacy policy</a></p><div className="mt-2 flex gap-3"><button type="button" className="rounded bg-navy px-3 py-2 text-white" disabled={!captureEnabled || withdrawPending} onClick={()=>choose("yes")}>Allow</button><button type="button" className="rounded border border-slate-400 px-3 py-2" onClick={()=>choose("no")}>Decline</button></div></>}
-    {choice==="yes" && visitFailed && <p role="status">This visit could not be saved. You can continue browsing or <button type="button" className="underline" onClick={()=>setRetry(n=>n+1)}>retry saving this visit</button>.</p>}
-    {choice==="no" && withdrawPending && <p role="status">New visit tracking is off. We’re still saving your withdrawal for previously linked visits; we’ll retry automatically while this page is open.</p>}
-  </div>;
+  const firstOffer = choice === null && captureEnabled;
+  const actionStyle = "min-h-11 rounded-md border border-slate-400 bg-white px-3 text-sm font-medium text-navy hover:bg-slate-100 disabled:opacity-50";
+  const consentOptions = (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+      <p className="min-w-0 flex-1 basis-64">
+        Allow SOS to remember visits, link them to inquiries and purchases, and measure which Google ads led to them?
+        {" "}<a className="underline underline-offset-2" href="/privacy-policy/">Privacy policy</a>
+      </p>
+      <div className="flex gap-2">
+        <button type="button" className={actionStyle} disabled={!captureEnabled || withdrawPending} onClick={() => choose("yes")}>Allow</button>
+        <button type="button" className={actionStyle} onClick={() => choose("no")}>Decline</button>
+      </div>
+    </div>
+  );
+  if (firstOffer) return (
+    <section aria-label="Optional visit history" className="border-b border-slate-200 bg-slate-50 text-sm text-slate-800">
+      <div className="mx-auto max-w-7xl px-4 py-1 sm:px-6 lg:px-8">{consentOptions}</div>
+    </section>
+  );
+
+  const footer = document.getElementById("visit-history-settings");
+  return footer && createPortal(
+    <section aria-label="Optional visit history" className="mb-2 text-sm text-white">
+      <button type="button" ref={settingsButton} aria-expanded={open} aria-controls="visit-history-options"
+        className="min-h-11 underline underline-offset-2" onClick={() => setOpen(!open)}>
+        Visit-history settings
+      </button>
+      <div id="visit-history-options" hidden={!open} className="max-w-3xl pb-3">
+        <p className="mb-2">
+          {choice === "yes" ? "Your preference is Allow." : choice === "no" ? "Your preference is Decline." : "Optional visit history is off."}
+          {" "}This preference is separate from existing website analytics.
+        </p>
+        {!captureEnabled && <p className="mb-2">Visit history is paused or unavailable. You can still decline to withdraw permission.</p>}
+        {consentOptions}
+      </div>
+      {choice === "yes" && visitFailed && <p role="status">This visit could not be saved. You can continue browsing or <button type="button" className="min-h-11 underline" onClick={() => setRetry(n => n+1)}>retry saving this visit</button>.</p>}
+      {choice === "no" && withdrawPending && <p role="status">New visit tracking is off. We’re still saving your withdrawal for previously linked visits and will retry automatically while this page is open.</p>}
+    </section>,
+    footer
+  );
 }

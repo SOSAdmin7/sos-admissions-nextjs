@@ -62,7 +62,11 @@ async function run() {
     assert.ok(requests.includes('GET'));
     assert.ok(requests.every(method => method === 'GET'), 'ignoring the prompt across routes sends no visit');
     assert.equal(preferences.size, 0);
-    await click(tree.root, 'Allow');
+    await click(tree.root, 'Details');
+    assert.equal(tree.root.findByProps({ id: 'cookie-details' }).props.hidden, false);
+    assert.equal(preferences.size, 0);
+    assert.ok(requests.every(method => method === 'GET'));
+    await click(tree.root, 'Accept');
     assert.equal(mainFocused, true);
     assert.equal(requests.filter(method => method === 'POST').length, 1);
     let settings = tree.root.findByType('footer');
@@ -80,7 +84,7 @@ async function run() {
     await navigate('/college-admissions/');
     assert.equal(requests.filter(method => method === 'POST').length, 2, 'withdrawal stops further recording');
     assert.equal(tree.root.findByType('footer').findByProps({ 'aria-controls': 'visit-history-options' }).props['aria-expanded'], false);
-    console.log('PASS: ignored prompt, explicit Allow, footer settings and withdrawal with capture disabled.');
+    console.log('PASS: ignored prompt, explicit Accept, footer settings and withdrawal with capture disabled.');
   } finally {
     await act(async () => { tree?.unmount(); });
   }

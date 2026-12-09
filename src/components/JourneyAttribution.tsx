@@ -12,6 +12,8 @@ function storedChoice(){
 export function JourneyAttribution() {
   const path=usePathname(), search=useSearchParams().toString();
   const [choice,setChoice]=useState<string|null>(null),[ready,setReady]=useState(false),[open,setOpen]=useState(false);
+  const bar = useRef<HTMLElement>(null);
+  const spacer = useRef<HTMLDivElement>(null);
   const focusMainAfterChoice = useRef(false);
   const settingsButton=useRef<HTMLButtonElement>(null);
   const [withdrawPending,setWithdrawPending]=useState(false);
@@ -118,25 +120,40 @@ export function JourneyAttribution() {
     try{localStorage.setItem(key,JSON.stringify({choice:value,until:expiresAt.current,token:consentToken.current}));memoryOnly.current=false;}catch{memoryOnly.current=true;}
     settingsButton.current?.focus();
   }
+  const firstOffer = ready && choice === null && captureEnabled;
+  useEffect(() => {
+    const panel = bar.current, space = spacer.current;
+    if (!firstOffer || !panel || !space) return;
+    const reserveSpace = () => { space.style.height = panel.getBoundingClientRect().height + "px"; };
+    reserveSpace();
+    const observer = new ResizeObserver(reserveSpace);
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, [firstOffer]);
   if(!ready || (!captureEnabled && choice===null && !hasIdentity))return null;
-  const firstOffer = choice === null && captureEnabled;
-  const actionStyle = "min-h-11 rounded-md border border-slate-400 bg-white px-3 text-sm font-medium text-navy hover:bg-slate-100 disabled:opacity-50";
-  const consentOptions = (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-      <p className="min-w-0 flex-1 basis-64">
-        Allow SOS to remember visits and link them to inquiries, purchases and Google ads? Existing analytics are separate.
-        {" "}<a className="underline underline-offset-2" href="/privacy-policy/">Privacy policy</a>
-      </p>
-      <div className="flex gap-2">
-        <button type="button" className={actionStyle} disabled={!captureEnabled || withdrawPending} onClick={() => choose("yes")}>Allow</button>
-        <button type="button" className={actionStyle} onClick={() => choose("no")}>Decline</button>
-      </div>
-    </div>
-  );
+  const actionStyle = "min-h-11 min-w-11 rounded-md px-1.5 font-medium text-navy hover:bg-slate-100 disabled:opacity-50";
+  const explanation = <>
+    Accepting lets SOS remember your visits and link them to inquiries, purchases and Google ads. Existing analytics are separate.
+    {" "}<a className="underline underline-offset-2" href="/privacy-policy/">Privacy policy</a>
+  </>;
+  const actions = <>
+    <button type="button" className={actionStyle + " bg-steel-mist"} disabled={!captureEnabled || withdrawPending} onClick={() => choose("yes")}>Accept</button>
+    <button type="button" className={actionStyle + " bg-white"} onClick={() => choose("no")}>Decline</button>
+  </>;
   if (firstOffer) return (
-    <section aria-label="Optional visit history" className="border-b border-slate-200 bg-slate-50 text-sm text-slate-800">
-      <div className="mx-auto max-w-7xl px-4 py-1 sm:px-6 lg:px-8">{consentOptions}</div>
-    </section>
+    <>
+      <section ref={bar} aria-label="We use cookies" className="fixed inset-x-0 bottom-0 z-40 max-h-[75dvh] overflow-y-auto border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] text-[13px] text-slate-800 sm:text-sm">
+        <div className="mx-auto max-w-7xl px-2 sm:px-6">
+          <div className="flex flex-wrap items-center justify-center gap-x-1 py-1 sm:justify-end">
+            <span className="mr-1 font-medium">We use cookies</span>
+            {actions}
+            <button type="button" aria-expanded={open} aria-controls="cookie-details" className={actionStyle + " underline underline-offset-2"} onClick={() => setOpen(!open)}>Details</button>
+          </div>
+          <p id="cookie-details" hidden={!open} className="ml-auto max-w-xl pb-3">{explanation}</p>
+        </div>
+      </section>
+      <div ref={spacer} aria-hidden="true" className="order-last shrink-0" />
+    </>
   );
 
   const footer = document.getElementById("visit-history-settings");
@@ -148,10 +165,11 @@ export function JourneyAttribution() {
       </button>
       <div id="visit-history-options" hidden={!open} className="max-w-3xl pb-3">
         <p className="mb-2">
-          {choice === "yes" ? "Your preference is Allow." : choice === "no" ? "Your preference is Decline." : "Optional visit history is off."}
+          {choice === "yes" ? "Your preference is Accept." : choice === "no" ? "Your preference is Decline." : "Optional visit history is off."}
         </p>
         {!captureEnabled && <p className="mb-2">Visit history is paused or unavailable. You can still decline to withdraw permission.</p>}
-        {consentOptions}
+        <p className="mb-2">{explanation}</p>
+        <div className="flex gap-2">{actions}</div>
       </div>
       {choice === "yes" && visitFailed && <p role="status">This visit could not be saved. You can continue browsing or <button type="button" className="min-h-11 underline" onClick={() => setRetry(n => n+1)}>retry saving this visit</button>.</p>}
       {choice === "no" && withdrawPending && <p role="status">New visit tracking is off. We’re still saving your withdrawal for previously linked visits and will retry automatically while this page is open.</p>}

@@ -19,7 +19,12 @@ async function run() {
     querySelector: selector => selector === 'main' ? { focus: () => { mainFocused = true; } } : null,
     getElementById: id => id === 'visit-history-settings' ? footer : null,
   });
+  const google = [];
   const mocks = {
+    '@/lib/measurement-consent': { preferenceKey: 'sos_measurement_preference_v1',
+      readPreference: () => JSON.parse(preferences.get('sos_measurement_preference_v1') || 'null'),
+      applyMeasurementStorage: value => google.push(value),
+    },
     'next/navigation': { usePathname: () => path, useSearchParams: () => new URLSearchParams() },
     'react-dom': { createPortal: (content, host) => {
       assert.equal(host, footer);
@@ -67,6 +72,7 @@ async function run() {
     assert.equal(preferences.size, 0);
     assert.ok(requests.every(method => method === 'GET'));
     await click(tree.root, 'Accept');
+    assert.deepEqual(google, [false,true]);
     assert.equal(mainFocused, true);
     assert.equal(requests.filter(method => method === 'POST').length, 1);
     let settings = tree.root.findByType('footer');
@@ -79,6 +85,7 @@ async function run() {
     await click(settings, 'Visit-history settings');
     assert.equal(settings.findByProps({ 'aria-controls': 'visit-history-options' }).props['aria-expanded'], true);
     await click(settings, 'Decline');
+    assert.equal(google.at(-1), false);
     assert.ok(requests.includes('DELETE'), 'withdrawal works while capture is disabled');
     enabled = true;
     await navigate('/college-admissions/');

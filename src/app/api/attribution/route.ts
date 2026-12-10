@@ -11,6 +11,7 @@ export const dynamic = "force-dynamic";
 export async function POST(request: NextRequest) {
   try {
     const {
+      consent,
       utm_source,
       utm_medium,
       utm_campaign,
@@ -20,6 +21,7 @@ export async function POST(request: NextRequest) {
       landing_page,
     } = await request.json();
 
+    if (consent !== true) return NextResponse.json({ error: "Consent required" }, { status: 400 });
     const attribution = {
       utm_source: utm_source || "",
       utm_medium: utm_medium || "",
@@ -64,4 +66,10 @@ export async function GET(request: NextRequest) {
   } catch {
     return NextResponse.json({ attribution: null });
   }
+}
+
+export async function DELETE(request: NextRequest) {
+  const response = new NextResponse(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+  if (request.cookies.has("sos_attribution")) response.cookies.delete("sos_attribution");
+  return response;
 }

@@ -15,6 +15,12 @@ export function setForwardingNumber(formatted: string, dial: string) {
   listeners.forEach((listener) => listener());
 }
 
+export function clearForwardingNumber() {
+  if (!number) return;
+  number = null;
+  listeners.forEach(listener => listener());
+}
+
 export const getForwardingNumber = () => number;
 export const getServerForwardingNumber = () => null;
 export function subscribeForwardingNumber(listener: () => void) {

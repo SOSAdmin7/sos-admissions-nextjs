@@ -4,11 +4,8 @@ import { createPortal } from "react-dom";
 import { usePathname, useSearchParams } from "next/navigation";
 import { setJourneyPending } from "@/lib/journey-client";
 import { campaignKeys } from "@/lib/attribution";
-const key="sos_measurement_preference_v1";
-function storedChoice(){
-  try { const p=JSON.parse(localStorage.getItem(key)||"null");return p && p.until>Date.now() && (p.choice==="no" || (p.choice==="yes" && /^[a-f0-9]{64}$/.test(p.token??"")))?p.choice:null; }
-  catch { return null; }
-}
+import { applyMeasurementStorage, preferenceKey as key, readPreference, type Choice } from "@/lib/measurement-consent";
+const storedChoice = () => readPreference()?.choice ?? null;
 export function JourneyAttribution() {
   const path=usePathname(), search=useSearchParams().toString();
   const [choice,setChoice]=useState<string|null>(null),[ready,setReady]=useState(false),[open,setOpen]=useState(false);
@@ -19,7 +16,6 @@ export function JourneyAttribution() {
   const [withdrawPending,setWithdrawPending]=useState(false);
   const [captureEnabled,setCaptureEnabled]=useState(false),[visitFailed,setVisitFailed]=useState(false),[retry,setRetry]=useState(0);
   const acknowledgedWithdrawal=useRef<string|null>(null);
-  const [hasIdentity,setHasIdentity]=useState(false);
   const [withdrawalProof,setWithdrawalProof]=useState<string|null|undefined>();
   const fallbackProof=useRef<string|null|undefined>(undefined);
   const expiresAt=useRef(0),memoryOnly=useRef(false),consentToken=useRef<string|undefined>(undefined);
@@ -30,7 +26,7 @@ export function JourneyAttribution() {
       try{
         const response=await fetch("/api/journey/",{cache:"no-store",signal:AbortSignal.any([controller.signal,AbortSignal.timeout(5000)])});
         const body=response.ok?await response.json():null;
-        if(!stopped){setCaptureEnabled(body?.enabled===true);setHasIdentity(body?.hasIdentity===true);if(body)setWithdrawalProof(typeof body.withdrawalProof==="string"?body.withdrawalProof:null);}
+        if(!stopped){setCaptureEnabled(body?.enabled===true);if(body)setWithdrawalProof(typeof body.withdrawalProof==="string"?body.withdrawalProof:null);}
       }catch{if(!stopped)setCaptureEnabled(false);}
     };
     void check();const visible=()=>{if(document.visibilityState==="visible")void check();};
@@ -39,18 +35,31 @@ export function JourneyAttribution() {
     return ()=>{stopped=true;controller.abort();document.removeEventListener("visibilitychange",visible);removeEventListener("online",check);clearInterval(timer);};
   },[path,search,retry]);
   useEffect(()=>{
-    const p=storedChoice();currentChoice.current=p;setChoice(p);setReady(true);
-    try{const stored=JSON.parse(localStorage.getItem(key)||"null");expiresAt.current=stored?.until??0;consentToken.current=stored?.token;if(stored?.withdrawn===true)acknowledgedWithdrawal.current=stored.token??"cookie";}catch{/* No stored permission. */}
-    const sync=(event:StorageEvent)=>{if(event.key===key || event.key===null){const value=storedChoice();currentChoice.current=value;active.current?.abort();setChoice(value);
-      try{const stored=JSON.parse(localStorage.getItem(key)||"null");expiresAt.current=stored?.until??0;consentToken.current=stored?.token;if(stored?.withdrawn===true)acknowledgedWithdrawal.current=stored.token??"cookie";}catch{expiresAt.current=0;}}};
+    const restore=()=>{
+      const p=readPreference(), value=p?.choice ?? null;
+      currentChoice.current=value;expiresAt.current=p?.until ?? 0;consentToken.current=p?.token;
+      acknowledgedWithdrawal.current=p?.withdrawn===true ? p.token ?? "cookie" : null;
+      memoryOnly.current=false;
+      active.current?.abort();setChoice(value);
+      applyMeasurementStorage(value==="yes" && p?.googleMeasurement===true);
+    };
+    restore();setReady(true);
+    const sync=(event:StorageEvent)=>{if(event.key===key || event.key===null)restore();};
     addEventListener("storage",sync);
     return ()=>{removeEventListener("storage",sync);active.current?.abort();};
   },[]);
   useEffect(()=>{
-    const check=()=>{if(currentChoice.current==="yes" && Date.now()>=expiresAt.current){currentChoice.current=null;active.current?.abort();setChoice(null);}};
-    check();const timer=setInterval(check,60000);document.addEventListener("visibilitychange",check);
-    return ()=>{clearInterval(timer);document.removeEventListener("visibilitychange",check);};
-  },[path,search]);
+    let timer:ReturnType<typeof setTimeout>;
+    const check=()=>{
+      clearTimeout(timer);
+      if(!currentChoice.current)return;
+      const remaining=expiresAt.current-Date.now();
+      if(remaining>0){timer=setTimeout(check,Math.min(remaining,2_147_000_000));return;}
+      currentChoice.current=null;active.current?.abort();setChoice(null);applyMeasurementStorage(false);
+    };
+    check();document.addEventListener("visibilitychange",check);addEventListener("pageshow",check);
+    return ()=>{clearTimeout(timer);document.removeEventListener("visibilitychange",check);removeEventListener("pageshow",check);};
+  },[choice,path,search]);
   useEffect(()=>{
     if(!ready || choice!=="yes" || !captureEnabled || withdrawalProof===undefined)return;
     // Each navigation owns its immutable path/query snapshot, even while an earlier
@@ -110,17 +119,18 @@ export function JourneyAttribution() {
       document.querySelector("main")?.focus({ preventScroll: true });
     }
   }, [choice]);
-  function choose(value:string){
-    focusMainAfterChoice.current = choice === null && captureEnabled;
+  function choose(value:Exclude<Choice,null>){
+    focusMainAfterChoice.current = choice === null;
     if(value==="no")fallbackProof.current=withdrawalProof;
     const renew=value!=="yes" || currentChoice.current!=="yes" || !consentToken.current || Date.now()>=expiresAt.current;
     if(value==="yes" && renew)consentToken.current=Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");
     currentChoice.current=value;active.current?.abort();setChoice(value);setOpen(false);setVisitFailed(false);
     if(renew)expiresAt.current=Date.now()+90*86400000;
-    try{localStorage.setItem(key,JSON.stringify({choice:value,until:expiresAt.current,token:consentToken.current}));memoryOnly.current=false;}catch{memoryOnly.current=true;}
+    try{localStorage.setItem(key,JSON.stringify({choice:value,until:expiresAt.current,token:consentToken.current,googleMeasurement:value==="yes"}));memoryOnly.current=false;}catch{memoryOnly.current=true;}
+    applyMeasurementStorage(value==="yes");
     settingsButton.current?.focus();
   }
-  const firstOffer = ready && choice === null && captureEnabled;
+  const firstOffer = ready && choice === null;
   useEffect(() => {
     const panel = bar.current, space = spacer.current;
     if (!firstOffer || !panel || !space) return;
@@ -130,14 +140,14 @@ export function JourneyAttribution() {
     observer.observe(panel);
     return () => observer.disconnect();
   }, [firstOffer]);
-  if(!ready || (!captureEnabled && choice===null && !hasIdentity))return null;
+  if(!ready)return null;
   const actionStyle = "min-h-11 min-w-11 rounded-md px-1.5 font-medium text-navy hover:bg-slate-100 disabled:opacity-50";
   const explanation = <>
-    Accepting lets SOS remember your visits and link them to inquiries, purchases and Google ads. Existing analytics are separate.
+    Google measures activity without measurement cookies until you accept. Accept lets Google use cookies to measure visits and advertising results, and lets SOS link visits to inquiries and purchases. Sharing form contact details requires a separate choice.
     {" "}<a className="underline underline-offset-2" href="/privacy-policy/">Privacy policy</a>
   </>;
   const actions = <>
-    <button type="button" className={actionStyle + " bg-steel-mist"} disabled={!captureEnabled || withdrawPending} onClick={() => choose("yes")}>Accept</button>
+    <button type="button" className={actionStyle + " bg-steel-mist"} disabled={withdrawPending} onClick={() => choose("yes")}>Accept</button>
     <button type="button" className={actionStyle + " bg-white"} onClick={() => choose("no")}>Decline</button>
   </>;
   if (firstOffer) return (
@@ -167,7 +177,7 @@ export function JourneyAttribution() {
         <p className="mb-2">
           {choice === "yes" ? "Your preference is Accept." : choice === "no" ? "Your preference is Decline." : "Optional visit history is off."}
         </p>
-        {!captureEnabled && <p className="mb-2">Visit history is paused or unavailable. You can still decline to withdraw permission.</p>}
+        {!captureEnabled && <p className="mb-2">SOS visit history is paused or unavailable.</p>}
         <p className="mb-2">{explanation}</p>
         <div className="flex gap-2">{actions}</div>
       </div>

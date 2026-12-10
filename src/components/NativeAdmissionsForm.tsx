@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { flushSync } from "react-dom";
+import { publishFormMeasurement, readPreference } from "@/lib/measurement-consent";
 import { awaitJourneyAttribution } from "@/lib/journey-client";
 import { forms, type FormKind } from "@/lib/native-forms/fields";
 import { MAX_TEXT_LENGTH } from "@/lib/native-forms/validation";
@@ -71,8 +72,8 @@ export function NativeAdmissionsForm({ kind, available }: { kind: FormKind; avai
       if (uncertain && serialized !== attempt.current.serialized) throw new Error("Please retry with the same answers to avoid sending your information twice.");
       if (attempt.current.serialized !== serialized) attempt.current = { serialized, id: crypto.randomUUID() };
       const currentJourneyToken=()=>{
-        try { const preference=JSON.parse(localStorage.getItem("sos_measurement_preference_v1")||"null"); return preference?.choice==="yes" && preference.until>Date.now() && /^[a-f0-9]{64}$/.test(preference.token??"") ? preference.token as string : undefined; }
-        catch { return undefined; }
+        const preference = readPreference();
+        return preference?.choice === "yes" ? preference.token : undefined;
       };
       await awaitJourneyAttribution(!!currentJourneyToken());
       const journeyToken=currentJourneyToken(), journeyConsent=!!journeyToken;
@@ -102,16 +103,17 @@ export function NativeAdmissionsForm({ kind, available }: { kind: FormKind; avai
       try {
         if (["sosadmissions.com", "www.sosadmissions.com"].includes(w.location.hostname)) {
           clearMeasurementData.current?.();
-          clearMeasurementData.current = publishMeasurementData(w, fields.Field4, fields[kind === "ordering" ? "Field326" : "Field8"], measurementConsent);
-          w.dataLayer = w.dataLayer || [];
-          w.dataLayer.push({
+          const clearData = publishMeasurementData(w, fields.Field4, fields[kind === "ordering" ? "Field326" : "Field8"], measurementConsent);
+          clearMeasurementData.current = clearData;
+          const finish = publishFormMeasurement(measurementConsent, {
             event: "sos_native_form_submitted",
             form_name: kind,
             form_submission_id: result.id,
             enhanced_conversion_consent: measurementConsent ? "granted" : "denied",
             eventCallback: leave,
             eventTimeout: 1500,
-          });
+          }, clearData);
+          clearMeasurementData.current = finish ?? clearData;
         }
       } catch { /* The saved submission remains successful if tracking fails. */ }
     } catch (failure) {

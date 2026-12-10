@@ -1,3 +1,5 @@
+import { isMeasurementHost, measurementQueue, safeTagDocument } from "./measurement-consent";
+
 // Only business event labels go to GA4. Never pass form values, applicant
 // details, IP addresses, arbitrary link text, query strings, or a CRM lead ID.
 export const GA4_ID = "G-QKZ85G7M1L";
@@ -23,9 +25,7 @@ type EventParams = {
   video_percent?: number;
 };
 
-export function isAnalyticsHost(host: string) {
-  return host === "sosadmissions.com" || host === "www.sosadmissions.com";
-}
+export const isAnalyticsHost = isMeasurementHost;
 
 const forms: Record<string, string> = {
   xtn0e7d05hti4y: "contact",
@@ -60,12 +60,9 @@ export function analyticsTargetPath(href: string, origin: string): string | unde
 
 export function trackSiteEvent(event: SiteEvent, params: EventParams = {}) {
   if (typeof window === "undefined" || !isAnalyticsHost(window.location.hostname)) return;
-  const w = window as unknown as {
-    dataLayer?: unknown[];
-    gtag?: (...args: unknown[]) => void;
-  };
-  // The existing GTM Google tag owns configuration, cookies, session identity,
-  // page views and consent. Do not create another identity or a second config.
+  if (!safeTagDocument()) return;
+  const w = measurementQueue();
+  if (!w) return;
   const safe: Record<string, string | number> = { send_to: GA4_ID };
   if (params.form_name && Object.values(forms).includes(params.form_name)) safe.form_name = params.form_name;
   if (params.link_area && ["header", "footer", "content"].includes(params.link_area)) safe.link_area = params.link_area;
@@ -73,10 +70,5 @@ export function trackSiteEvent(event: SiteEvent, params: EventParams = {}) {
   if (params.program === "college" || params.program === "graduate") safe.program = params.program;
   if (params.video_id && (/^[A-Za-z0-9_-]{11}$/.test(params.video_id) || params.video_id === "chinese_introduction")) safe.video_id = params.video_id;
   if ([25, 50, 75, 100].includes(params.video_percent ?? -1)) safe.video_percent = params.video_percent!;
-  w.dataLayer = w.dataLayer || [];
-  w.gtag = w.gtag || function () {
-    // eslint-disable-next-line prefer-rest-params
-    w.dataLayer!.push(arguments);
-  };
   w.gtag("event", event, safe);
 }

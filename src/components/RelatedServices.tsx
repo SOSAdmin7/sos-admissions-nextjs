@@ -3,8 +3,13 @@ import relatedServiceLinks from "@/data/related-service-links.json";
 
 type ServiceLink = { label: string; href: string };
 
-export function RelatedServices({ slug }: { slug: string }) {
-  const links = (relatedServiceLinks as Record<string, ServiceLink[]>)[slug];
+export function RelatedServices({
+  slug,
+  links = (relatedServiceLinks as Record<string, ServiceLink[]>)[slug],
+}: {
+  slug: string;
+  links?: ServiceLink[];
+}) {
   if (!links?.length) return null;
   const isInterview = [
     "college-interviews", "graduate-school-interview", "mba-interview",

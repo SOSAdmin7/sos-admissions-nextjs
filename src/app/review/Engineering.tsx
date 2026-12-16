@@ -1,107 +1,92 @@
-import Image from "next/image";
 import Link from "next/link";
-import { ArrowRight, BookOpen, FileText, MessagesSquare } from "lucide-react";
+import { ClientSchools } from "@/components/ClientSchools";
+import { LegacyYouTubeCard } from "@/components/LegacyMedia";
 import { PhoneLink } from "@/components/PhoneLink";
+import { RelatedServices } from "@/components/RelatedServices";
+import { ServicePageLayout } from "@/components/ServicePageTemplate";
+import { SourcePricing } from "@/components/SourcePricing";
+import { faqItems } from "@/data/faqs";
+import { getLegacyServiceAssets } from "@/lib/legacyAssets";
 
-const title = "Engineering Admissions Consulting";
+const features = [
+  "Engineering Program Selection",
+  "Master’s and PhD Application Planning",
+  "Personal Statements and Statements of Purpose",
+  "Research and Thesis Proposals",
+  "Supplemental Application Essays",
+  "Academic Resumes and CVs",
+  "Letters of Recommendation",
+  "Graduate School Interview Coaching",
+];
 
-const services = [
+const related = [
+  { label: "Graduate School Admissions", href: "/graduate-school-application/" },
+  { label: "PhD Admissions", href: "/phd-application-consulting/" },
+  { label: "Graduate School Interviews", href: "/graduate-school-interview/" },
+  { label: "Personal Statements", href: "/personal-statement/" },
+  { label: "Letters of Recommendation", href: "/letters-of-recommendation/" },
+  { label: "Undergraduate Admissions", href: "/college-admissions/" },
+];
+
+const questions = [
   {
-    Icon: BookOpen,
-    heading: "Choosing an MS program",
-    body: "A robotics MS may be listed as part time. If you work until five, a required lab that meets at two on Tuesdays could still rule it out. We help you check the schedule and compare the thesis and coursework options.",
-    href: "/graduate-school-application/",
-    label: "Graduate applications",
+    question: "Can you help me decide where to apply for a master’s degree in engineering?",
+    answer: "Yes. We review your coursework, grades, research and work experience with you. If you plan to write a thesis, we also look at which departments have faculty working in your field. We then help you choose a list of schools that fits your qualifications and goals.",
   },
   {
-    Icon: FileText,
-    heading: "Writing about a team project",
-    body: "“We built a robot” leaves the reader guessing about your part in the work. If you spent two weeks figuring out why it kept turning left, tell us about those two weeks. We can help you decide how much of that story belongs in your essay.",
-    href: "/personal-statement/",
-    label: "Personal statements",
+    question: "What should I include in my engineering statement of purpose?",
+    answer: "Start with the department’s instructions. Some schools ask you to describe your research in the statement of purpose. Others ask for a separate proposal. We review each application with you and help you decide which projects to discuss, how to explain your contribution and why you chose that program.",
   },
   {
-    Icon: MessagesSquare,
-    heading: "The PhD interview",
-    body: "Bring a paper by a professor you would like to work with. In a practice interview, we might ask which result surprised you. Then we would ask what experiment you would run next and how you would know if it worked.",
-    href: "/graduate-school-interview/",
-    label: "Interview coaching",
+    question: "Do you prepare applicants for PhD interviews?",
+    answer: "Yes. In a practice interview, we ask you about your previous research, the questions you hope to study and the faculty members you would like to work with. Your consultant gives you feedback on your answers and helps you prepare for follow-up questions.",
   },
+  ...faqItems,
 ];
 
 export default function EngineeringAdmissions() {
+  const { extraVideos, clientStrip } = getLegacyServiceAssets("masters-degree");
   return (
-    <>
-      <section className="border-b border-slate-200 bg-steel-mist">
-        <div className="mx-auto grid max-w-6xl items-center gap-6 px-5 py-8 sm:px-8 lg:grid-cols-[1.15fr_1fr] lg:gap-12 lg:py-12">
-          <div>
-            <h1 className="text-balance text-3xl font-bold leading-tight text-navy sm:text-5xl">{title}</h1>
-            <p className="mt-4 max-w-xl text-lg leading-relaxed text-slate-700">
-              Applying for an MS or PhD in engineering? An SOS consultant can help you choose schools and decide which of your projects to write about.
-            </p>
-            <div className="mt-5 flex flex-wrap items-center gap-x-6 gap-y-3">
-              <Link href="/contact-us/" className="rounded-full bg-[#B94224] px-5 py-3 text-center font-semibold text-white hover:bg-[#9b351d]">
-                Free Initial Consultation
-              </Link>
-              <PhoneLink className="py-2 font-semibold text-navy underline underline-offset-4">310-951-4008</PhoneLink>
-            </div>
-          </div>
-          <Image src="/images/engineering-bridge.svg" width={660} height={412} alt="" unoptimized priority
-            className="mx-auto w-full max-w-lg rounded-2xl" />
-        </div>
-      </section>
-      <section className="mx-auto max-w-6xl px-5 py-8 sm:px-8">
-        <h2 className="mb-5 text-2xl font-bold text-navy sm:text-3xl">How we help with your application</h2>
-        <div className="grid gap-4 md:grid-cols-3">
-          {services.map(({ Icon, heading, body, href, label }) => (
-            <div key={heading} className="flex flex-col rounded-xl border border-slate-200 p-5">
-              <Icon className="mb-3 text-navy" size={28} aria-hidden="true" />
-              <h3 className="text-xl font-bold text-navy">{heading}</h3>
-              <p className="mb-4 mt-2 leading-relaxed text-slate-700">{body}</p>
-              <Link href={href} className="mt-auto inline-flex items-center gap-2 font-semibold text-navy underline underline-offset-4">
-                {label}<ArrowRight size={17} aria-hidden="true" />
-              </Link>
-            </div>
+    <ServicePageLayout
+      title="Engineering Admissions Consulting"
+      intro="Our graduate school admissions consultants help students and working engineers apply to master’s and PhD programs in engineering. We can help you select schools, prepare your statement of purpose and research proposal, and practice for admissions interviews."
+      features={features}
+      questions={questions}
+      media={
+        <div className="space-y-4 mb-5" data-service-videos>
+          {extraVideos?.map((video) => (
+            <LegacyYouTubeCard key={video.id} video={video} className="mx-auto" />
           ))}
         </div>
-      </section>
-      <section className="mx-auto max-w-6xl px-5 pb-8 sm:px-8">
-        <div className="rounded-2xl bg-cream px-6 py-7 sm:px-9">
-          <h2 className="text-balance text-2xl font-bold text-navy sm:text-3xl">Can I write about a project that is already on my résumé?</h2>
-          <div className="mt-4 grid gap-5 leading-relaxed text-slate-700 md:grid-cols-2 md:gap-10">
-            <p>
-              Yes. Take a civil engineering senior project. Your résumé might say, “Designed a model footbridge and tested its load capacity.” There is hardly room in that line to mention that the bridge twisted the first time you tested it.
-            </p>
-            <p>
-              If you went back to the lab a month after the course ended, what were you still trying to find out? Start there. You have a chance in your statement of purpose to explain how that question led you to apply for graduate work in structural engineering.
-            </p>
-          </div>
-        </div>
-      </section>
-      <section className="mx-auto max-w-6xl px-5 pb-10 sm:px-8">
-        <h2 className="text-2xl font-bold text-navy sm:text-3xl">What to bring to your consultation</h2>
-        <p className="mt-3 max-w-3xl leading-relaxed text-slate-700">
-          If you have a school in mind, have the program’s application instructions handy when you call. Still deciding where to apply? Tell us a little about your background and what you hope to do with the degree.
-        </p>
-        <div className="mt-4 flex flex-wrap gap-x-6 gap-y-3 font-semibold text-navy underline-offset-4">
-          <Link className="underline" href="/contact-us/">Schedule a Free Initial Consultation</Link>
-          <Link className="underline" href="/graduate-school-application/#pricing">Graduate school pricing</Link>
-          <Link className="underline" href="/phd-application-consulting/">PhD admissions</Link>
-        </div>
-        <section aria-labelledby="engineering-orders" className="mt-5 max-w-3xl rounded-xl border border-slate-200 bg-white p-5">
-          <h3 id="engineering-orders" className="text-lg font-bold text-navy">Live order and payment forms</h3>
-          <p className="mt-2 leading-relaxed text-slate-700">
-            On the payment page, choose <strong>Graduate and Professional Programs</strong>, then <strong>Graduate School</strong>.
+      }
+      related={
+        <>
+          {clientStrip && (
+            <ClientSchools image={clientStrip} label="Universities That Have Admitted SOS Clients" />
+          )}
+          <RelatedServices slug="engineering" links={related} />
+        </>
+      }
+    >
+      <SourcePricing slug="graduate-school-application">
+        <div className="mx-auto mt-4 max-w-xl">
+          <p className="text-slate-700">
+            To pay for engineering admissions consulting, select{" "}
+            <strong>Graduate and Professional Programs</strong>, then{" "}
+            <strong>Graduate School</strong> on the payment form.
           </p>
-          <div className="mt-4 flex flex-col gap-3 font-semibold sm:flex-row">
-            <Link href="/get-started/" prefetch={false} className="rounded-lg bg-navy px-5 py-3 text-center text-white hover:underline">SOS Admissions Order Form</Link>
-            <Link href="/payment/#payment-form" prefetch={false} className="rounded-lg border border-navy px-5 py-3 text-center text-navy hover:underline">Make a Payment</Link>
-          </div>
-        </section>
-        <p className="mt-5 text-slate-700">
-          Applying for a bachelor’s degree? Visit <Link href="/college-admissions/" className="font-semibold text-navy underline underline-offset-4">College Admissions</Link>.
-        </p>
-      </section>
-    </>
+          <Link
+            href="/payment/#payment-form"
+            prefetch={false}
+            className="mt-3 inline-flex rounded-full bg-navy px-6 py-3 font-semibold text-white hover:underline"
+          >
+            Make a Payment
+          </Link>
+          <p className="mt-3 text-sm text-slate-600">
+            For help choosing a service, call <PhoneLink className="underline">310-951-4008</PhoneLink>.
+          </p>
+        </div>
+      </SourcePricing>
+    </ServicePageLayout>
   );
 }

@@ -23,7 +23,7 @@ function PricingNote({ text }: { text: string }) {
     return part;
   });
 }
-export function SourcePricing({ slug }: { slug: string }) {
+export function SourcePricing({ slug, children }: { slug: string; children?: React.ReactNode }) {
   const page = sourceData[slug];
   if (!page?.pricingTables.length)
     return (
@@ -123,10 +123,12 @@ export function SourcePricing({ slug }: { slug: string }) {
               ? "Schedule a Free Initial Consultation"
               : "SOS Admissions Order Form"}
           </Link>
-          <p className="text-sm text-slate-600 mt-3">
-            For help choosing a service, call{" "}
-            <PhoneLink href="tel:+13109514008" className="underline">310-951-4008</PhoneLink>.
-          </p>
+          {children ?? (
+            <p className="text-sm text-slate-600 mt-3">
+              For help choosing a service, call{" "}
+              <PhoneLink href="tel:+13109514008" className="underline">310-951-4008</PhoneLink>.
+            </p>
+          )}
         </div>
       </div>
     </section>

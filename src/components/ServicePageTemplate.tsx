@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { PhoneText } from "@/components/PhoneLink";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -47,18 +48,93 @@ export default function ServicePageTemplate({
   return (
     <>
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(schema).replace(/</g, "\\u003c") }} />
+      <ServicePageLayout
+        title={title}
+        intro={source?.intro || service.longDescription}
+        features={features}
+        media={videos.length > 0 && (
+          <div className="space-y-4 mb-5" data-service-videos>
+            {videos.map((v) => (
+              <LegacyYouTubeCard key={v.id} video={v} className="mx-auto" />
+            ))}
+          </div>
+        )}
+        related={
+          <>
+            {assets.clientStrip && (
+              <ClientSchools image={assets.clientStrip} label={assets.clientLabel || `${title} Clients Have Gone To:`} />
+            )}
+            <RelatedServices slug={sourceSlug} />
+          </>
+        }
+        featureNote={
+          <>
+            {sourceSlug === "law-school-application" && (
+              <div className="sos-panel mt-6 rounded-xl border border-slate-200 bg-white p-5">
+                <h2 className="text-xl font-bold mb-3">Law School Transfers</h2>
+                <p>
+                  We also help current law students transfer to a new law school.
+                  One client came to us devastated after being academically
+                  dismissed from a law school ranked near 100, unsure he would
+                  ever have the chance to become a lawyer. We helped him transfer
+                  successfully to a law school ranked near 50. By the end, he was
+                  wondering why he had not tried to transfer sooner.
+                </p>
+              </div>
+            )}
+            {sourceSlug === "mba" && (
+              <p className="mt-5">
+                <Link
+                  href="/mba-recommender-questions/"
+                  className="text-navy underline"
+                >
+                  See the MBA recommender question guide
+                </Link>
+              </p>
+            )}
+          </>
+        }
+      >
+        <SourcePricing slug={sourceSlug} />
+        <TestimonialsSection program={sourceSlug} />
+        <PageDetails slug={sourceSlug} />
+      </ServicePageLayout>
+    </>
+  );
+}
+
+type ServicePageLayoutProps = {
+  title: string;
+  intro: string;
+  features: string[];
+  media?: ReactNode;
+  related?: ReactNode;
+  featureNote?: ReactNode;
+  children: ReactNode;
+  questions?: typeof faqItems;
+  closing?: string;
+};
+
+// Review pages can use the same layout without creating public services or structured data.
+export function ServicePageLayout({
+  title,
+  intro,
+  features,
+  media,
+  related,
+  featureNote,
+  children,
+  questions = faqItems,
+  closing = "Discuss your goals with an admissions consultant.",
+}: ServicePageLayoutProps) {
+  return (
+    <>
       <section className="sos-hero bg-white border-b border-slate-200 px-4 py-9 md:py-12 text-center text-navy">
         <div className="max-w-5xl mx-auto">
           <h1 className="text-3xl sm:text-5xl md:text-5xl font-bold leading-tight mb-4 [text-wrap:balance]">
             {title}
           </h1>
-          {videos.length > 0 && (
-            <div className="space-y-4 mb-5" data-service-videos>
-              {videos.map((v) => (
-                <LegacyYouTubeCard key={v.id} video={v} className="mx-auto" />
-              ))}
-            </div>
-          )}
+          {media}
           <Link
             href="/contact-us/"
             className="inline-flex rounded-full bg-[#C94D2B] text-white px-6 py-3 font-semibold"
@@ -66,15 +142,12 @@ export default function ServicePageTemplate({
             Schedule a Free Initial Consultation
           </Link>
           <p className="text-base md:text-lg text-slate-700 max-w-3xl mx-auto leading-relaxed mt-5">
-            {source?.intro || service.longDescription}
+            {intro}
           </p>
         </div>
       </section>
       <TrustBar />
-      {assets.clientStrip && (
-        <ClientSchools image={assets.clientStrip} label={assets.clientLabel || `${title} Clients Have Gone To:`} />
-      )}
-      <RelatedServices slug={sourceSlug} />
+      {related}
       <section className="py-9 px-4">
         <div className="max-w-5xl mx-auto">
           <h2 className="sos-heading text-3xl font-bold text-navy text-center mb-6">
@@ -94,40 +167,16 @@ export default function ServicePageTemplate({
               </li>
             ))}
           </ul>
-          {sourceSlug === "law-school-application" && (
-            <div className="sos-panel mt-6 rounded-xl border border-slate-200 bg-white p-5">
-              <h2 className="text-xl font-bold mb-3">Law School Transfers</h2>
-              <p>
-                We also help current law students transfer to a new law school.
-                One client came to us devastated after being academically
-                dismissed from a law school ranked near 100, unsure he would
-                ever have the chance to become a lawyer. We helped him transfer
-                successfully to a law school ranked near 50. By the end, he was
-                wondering why he had not tried to transfer sooner.
-              </p>
-            </div>
-          )}
-          {sourceSlug === "mba" && (
-            <p className="mt-5">
-              <Link
-                href="/mba-recommender-questions/"
-                className="text-navy underline"
-              >
-                See the MBA recommender question guide
-              </Link>
-            </p>
-          )}
+          {featureNote}
         </div>
       </section>
-      <SourcePricing slug={sourceSlug} />
-      <TestimonialsSection program={sourceSlug} />
-      <PageDetails slug={sourceSlug} />
+      {children}
       <section className="py-9 px-4">
         <div className="max-w-3xl mx-auto">
           <h2 className="sos-heading text-3xl text-navy font-bold text-center mb-6">
             Frequently Asked Questions
           </h2>
-          {faqItems.map((f) => (
+          {questions.map((f) => (
             <details
               key={f.question}
               className="border-b border-slate-200 py-4"
@@ -142,7 +191,7 @@ export default function ServicePageTemplate({
       </section>
       <section className="bg-white border-t border-slate-200 text-navy text-center px-4 py-10">
         <h2 className="text-2xl sm:text-3xl font-bold mb-5 max-w-3xl mx-auto [text-wrap:balance]">
-          Discuss your goals with an admissions consultant.
+          {closing}
         </h2>
         <Link
           href="/contact-us/"

@@ -88,19 +88,16 @@ export default function EngineeringAdmissions() {
           <Link className="underline" href="/graduate-school-application/#pricing">Graduate school pricing</Link>
           <Link className="underline" href="/phd-application-consulting/">PhD admissions</Link>
         </div>
-        <details className="mt-5 max-w-3xl rounded-lg border border-amber-300 bg-amber-50 p-4 text-slate-800">
-          <summary className="cursor-pointer font-semibold">Review the live order form · Do not pay</summary>
-          <p className="my-3">
-            Wufoo currently shows older graduate prices. Please do not submit an order or payment during this review.
+        <section aria-labelledby="engineering-orders" className="mt-5 max-w-3xl rounded-xl border border-slate-200 bg-white p-5">
+          <h3 id="engineering-orders" className="text-lg font-bold text-navy">Live order and payment forms</h3>
+          <p className="mt-2 leading-relaxed text-slate-700">
+            On the payment page, choose <strong>Graduate and Professional Programs</strong>, then <strong>Graduate School</strong>.
           </p>
-          <p className="mb-3">
-            For an engineering application, look under <strong>Graduate and Professional Programs</strong>, then <strong>Graduate School</strong>.
-          </p>
-          <div className="flex flex-wrap gap-x-6 gap-y-3 font-semibold text-navy underline-offset-4">
-            <Link href="/get-started/" prefetch={false} className="underline">SOS Admissions Order Form</Link>
-            <Link href="/payment/#payment-form" prefetch={false} className="underline">Review payment options</Link>
+          <div className="mt-4 flex flex-col gap-3 font-semibold sm:flex-row">
+            <Link href="/get-started/" prefetch={false} className="rounded-lg bg-navy px-5 py-3 text-center text-white hover:underline">SOS Admissions Order Form</Link>
+            <Link href="/payment/#payment-form" prefetch={false} className="rounded-lg border border-navy px-5 py-3 text-center text-navy hover:underline">Make a Payment</Link>
           </div>
-        </details>
+        </section>
         <p className="mt-5 text-slate-700">
           Applying for a bachelor’s degree? Visit <Link href="/college-admissions/" className="font-semibold text-navy underline underline-offset-4">College Admissions</Link>.
         </p>

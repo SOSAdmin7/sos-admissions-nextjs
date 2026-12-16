@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 412" width="660" height="412">
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#173b52"/><stop offset="1" stop-color="#416982"/>
+    </linearGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M0 24V0H24" fill="none" stroke="#bbdfed" opacity=".26"/>
+    </pattern>
+    <pattern id="ties" width="19" height="190" patternUnits="userSpaceOnUse">
+      <path d="M9 0V190" stroke="#b1d8e4" stroke-width="1.5"/>
+    </pattern>
+    <clipPath id="cables">
+      <path d="M-10 225Q57 211 152 100Q330 323 508 100Q603 211 670 225V269H-10Z"/>
+    </clipPath>
+    <g id="pier" stroke="#f5f7ed" stroke-width="3" fill="#214760">
+      <path d="M-9 324L-5 82H5L9 324Z"/><path d="M-20 334V316H20V334M-14 292H14"/>
+      <path d="M-5 76H5" stroke="#ffc083" stroke-width="5"/>
+    </g>
+    <pattern id="braces" patternUnits="userSpaceOnUse" width="32" height="14">
+      <path d="M0 14L16 0L32 14" fill="none" stroke="#e7f4f7" stroke-width="2"/>
+    </pattern>
+  </defs>
+  <path fill="url(#sky)" d="M0 0H660V412H0Z"/>
+  <path fill="url(#grid)" d="M0 0H660V412H0Z"/>
+  <circle cx="427" cy="119" r="55" fill="#ffb67b"/>
+  <g fill="none" stroke="#aff0f3" opacity=".58">
+    <path d="M65 120H130M38 131H101M247 107H333M314 96H358M544 192H624"/>
+    <path d="M151 40V371M509 40V371M330 132V365" stroke-dasharray="8 7"/>
+    <path d="M27 337H633M18 346H129M194 346H469M534 346H647M62 355H232M395 355H605"/>
+  </g>
+  <path fill="#87b4c7" opacity=".18" d="M0 221L52 190L146 236L221 201L342 269L443 235L486 258L598 183L660 216V336H0Z"/>
+  <path fill="url(#ties)" clip-path="url(#cables)" d="M0 0H660V268H0Z"/>
+  <path d="M-10 225Q57 211 152 100Q330 323 508 100Q603 211 670 225" fill="none" stroke="#fbf7e9" stroke-width="4"/>
+  <use href="#pier" x="152"/><use href="#pier" x="508"/>
+  <path d="M0 268H660V282H0Z" fill="url(#braces)" stroke="#edfafa" stroke-width="3"/>
+  <g stroke="#ffbd8b" stroke-width="2" fill="none">
+    <path d="M137 57H523M144 65L160 49M500 65L516 49M304 239H356M330 232V246"/>
+    <circle cx="330" cy="239" r="23" stroke-dasharray="4 4"/>
+  </g>
+  <path d="M0 337H660V412H0Z" fill="#18374a" opacity=".55"/>
+  <g stroke="#a6ccda" opacity=".7" stroke-width="2">
+    <path d="M99 365H187M142 375H219M456 365H576M489 375H529M292 351H353M312 366H390"/>
+    <path d="M27 26H53M40 13V39M607 26H633M620 13V39M27 386H53M40 373V399M607 386H633M620 373V399"/>
+  </g>
+</svg>

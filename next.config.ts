@@ -379,6 +379,24 @@ const nextConfig: NextConfig = {
           { key: "Referrer-Policy", value: "origin-when-cross-origin" },
         ],
       },
+      {
+        source: "/review/:path*",
+        headers: [
+          { key: "X-Robots-Tag", value: "noindex, nofollow, noarchive, nosnippet" },
+          { key: "Referrer-Policy", value: "no-referrer" },
+          { key: "Cache-Control", value: "private, no-store, max-age=0" },
+        ],
+      },
+      ...[
+        "/videos/academic-crisis.mp4",
+        "/videos/academic-crisis-mobile.mp4",
+        "/videos/academic-crisis.webp",
+        "/videos/academic-crisis-mobile.webp",
+        "/images/engineering-bridge.svg",
+      ].map((source) => ({
+        source,
+        headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow" }],
+      })),
     ];
   },
 };

@@ -8,27 +8,43 @@ import { SourcePricing } from "@/components/SourcePricing";
 import { faqItems } from "@/data/faqs";
 import { getLegacyServiceAssets } from "@/lib/legacyAssets";
 
+const fields = [
+  "Aerospace Engineering",
+  "Biomedical Engineering",
+  "Chemical Engineering",
+  "Civil Engineering",
+  "Computer Engineering",
+  "Electrical Engineering",
+  "Environmental Engineering",
+  "Industrial Engineering",
+  "Mechanical Engineering",
+];
+
 const features = [
   "Engineering Program Selection",
-  "Master’s and PhD Application Planning",
+  "College, Master’s and PhD Application Planning",
   "Personal Statements and Statements of Purpose",
   "Research and Thesis Proposals",
-  "Supplemental Application Essays",
+  "Common App and Supplemental Essays",
   "Academic Resumes and CVs",
   "Letters of Recommendation",
-  "Graduate School Interview Coaching",
+  "College and Graduate School Interview Coaching",
 ];
 
 const related = [
+  { label: "Undergraduate Admissions", href: "/college-admissions/" },
   { label: "Graduate School Admissions", href: "/graduate-school-application/" },
   { label: "PhD Admissions", href: "/phd-application-consulting/" },
   { label: "Graduate School Interviews", href: "/graduate-school-interview/" },
   { label: "Personal Statements", href: "/personal-statement/" },
   { label: "Letters of Recommendation", href: "/letters-of-recommendation/" },
-  { label: "Undergraduate Admissions", href: "/college-admissions/" },
 ];
 
 const questions = [
+  {
+    question: "How can I choose an engineering major before I apply to college?",
+    answer: "You may have more time to decide than you think. We check whether each college asks you to apply to a specific major or lets you explore several fields before you choose one. We can also help you compare first-year courses and explain what drew you to engineering in your application essays.",
+  },
   {
     question: "Can you help me decide where to apply for a master’s degree in engineering?",
     answer: "Yes. We review your coursework, grades, research and work experience with you. If you plan to write a thesis, we also look at which departments have faculty working in your field. We then help you choose a list of schools that fits your qualifications and goals.",
@@ -48,8 +64,8 @@ export default function EngineeringAdmissions() {
   const { extraVideos, clientStrip } = getLegacyServiceAssets("masters-degree");
   return (
     <ServicePageLayout
-      title="Engineering Admissions Consulting"
-      intro="Our graduate school admissions consultants help students and working engineers apply to master’s and PhD programs in engineering. We can help you select schools, prepare your statement of purpose and research proposal, and practice for admissions interviews."
+      title="Get Into Top Engineering Schools"
+      intro="Our consultants help students apply to undergraduate, master’s and PhD programs in engineering. For college applications, we help you choose schools and develop your Common App and supplemental essays. For graduate school, we work with you on your statement of purpose, research proposal and interview preparation."
       features={features}
       questions={questions}
       media={
@@ -61,6 +77,17 @@ export default function EngineeringAdmissions() {
       }
       related={
         <>
+          <section className="mx-auto max-w-5xl px-4 py-7" aria-labelledby="engineering-fields">
+            <h2 id="engineering-fields" className="sos-heading mb-5 text-center text-2xl font-bold text-navy sm:text-3xl">
+              Engineering Specialties
+            </h2>
+            <ul className="mx-auto grid max-w-4xl list-disc gap-x-8 gap-y-2 pl-5 text-charcoal marker:text-navy-light sm:grid-cols-2 lg:grid-cols-3">
+              {fields.map((field) => <li key={field}>{field}</li>)}
+            </ul>
+            <p className="mt-4 text-center text-slate-700">
+              We also help applicants in other engineering fields.
+            </p>
+          </section>
           {clientStrip && (
             <ClientSchools image={clientStrip} label="Universities That Have Admitted SOS Clients" />
           )}
@@ -68,12 +95,21 @@ export default function EngineeringAdmissions() {
         </>
       }
     >
-      <SourcePricing slug="graduate-school-application">
+      <SourcePricing
+        options={[
+          { slug: "college-admissions", label: "Undergraduate and Transfer Pricing" },
+          { slug: "graduate-school-application", label: "Master’s and PhD Pricing" },
+        ]}
+      >
         <div className="mx-auto mt-4 max-w-xl">
           <p className="text-slate-700">
-            To pay for engineering admissions consulting, select{" "}
+            For undergraduate or transfer applications, select{" "}
+            <strong>College, Transfer, and SAT/ACT</strong> on the payment form.
+          </p>
+          <p className="mt-2 text-slate-700">
+            For master’s and PhD applications, select{" "}
             <strong>Graduate and Professional Programs</strong>, then{" "}
-            <strong>Graduate School</strong> on the payment form.
+            <strong>Graduate School</strong>.
           </p>
           <Link
             href="/payment/#payment-form"

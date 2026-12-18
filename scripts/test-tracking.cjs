@@ -94,6 +94,35 @@ assert.equal(cmd.some(e => e[2]?.ad_personalization === 'granted'), false);
 const adsLanding = scenario();
 adsLanding.visit('/', '?gad_source=1&gad_campaignid=123&gclsrc=aw.ds&gclid=Test-123&utm_campaign=Fall%202026');
 assert.equal(adsLanding.scripts.length, 2);
+// Tag Assistant opens the real page with a millisecond timestamp. The
+// diagnostic marker must not grant storage, change the goal or leak into its URL.
+const debugStamp = String(Date.now());
+for (const path of ['/purchase/', '/info-form/', '/payment/', '/thank-you/']) {
+  const debug = scenario('sosadmissions.com', undefined, {referrer: 'https://tagassistant.google.com/'});
+  debug.visit(path, '?utm_source=internal_test&gtm_debug=' + debugStamp);
+  debug.visit(path, '?_dbg=1');
+  assert.equal(debug.scripts.length, 2, 'Tag Assistant must be able to load Google tags');
+  const events = debug.window.dataLayer.filter(x => x.event === 'sos_route_view');
+  assert.equal(events.length, 1);
+  assert.equal(events[0].sos_route_url, 'https://sosadmissions.com' + path);
+  assert.equal(debug.window.dataLayer.some(x => x[0] === 'event' && x[1] === 'conversion'), false);
+  assert.ok(Object.values(debug.window.dataLayer[0][2]).every(v => v === 'denied'));
+  assert.equal(debug.window.dataLayer.some(x => x[1] === 'update'), false);
+}
+for (const query of ['_dbg=1', 'gtm_debug=' + debugStamp + '&_dbg=1']) {
+  const debug = scenario();
+  debug.visit('/purchase/', '?' + query);
+  assert.equal(debug.scripts.length, 2);
+}
+for (const query of ['gtm_debug=', 'gtm_debug=5551234567', 'gtm_debug=1000000000000',
+  'gtm_debug=' + debugStamp + '&gtm_debug=' + debugStamp, 'gtm_debug=test%40example.org',
+  '_dbg=2', '_dbg=1&_dbg=1', '_dbg=1&email=test%40example.org',
+  'gtm_debug=' + debugStamp + '&unsupported=1', 'gtm_debug=' + debugStamp + '#bad=hash']) {
+  const debug = scenario();
+  debug.visit('/purchase/', '?' + query);
+  assert.equal(debug.scripts.length, 0);
+  assert.equal(debug.window.dataLayer.some(x => x.event), false);
+}
 const legacy = { choice: 'yes', until: Date.now() + 999999, token: 'a'.repeat(64) };
 for (const [pref, grants] of [[legacy,false],[{...legacy,googleMeasurement:true},true],[{...legacy,googleMeasurement:true,until:0},false]]) {
   const session = scenario('sosadmissions.com',pref); session.visit('/');

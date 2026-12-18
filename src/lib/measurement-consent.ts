@@ -21,7 +21,7 @@ export function isMeasurementHost(host: string) {
 }
 
 // Google tags can read the current document URL directly. Limit landing URLs
-// and same-site referrers to known campaign parameters. The origin-only
+// and same-site referrers to known campaign and diagnostic parameters. The origin-only
 // page_referrer override is best effort: Ads can still send referral context.
 // Skip external referrals containing recognizable contact fields or values.
 export function safeTagDocument() {
@@ -41,7 +41,14 @@ export function safeTagDocument() {
       }
       if (url.hash && !/^#[a-z][a-z0-9_-]{0,79}$/i.test(url.hash)) return false;
       for (const [key, value] of url.searchParams) {
-        if (key === "gad_source" || key === "gad_campaignid") {
+        // Tag Assistant adds a connection timestamp or a debug flag.
+        // Keep these outside attribution and validate all other fields as usual.
+        if (key === "gtm_debug") {
+          if (url.searchParams.getAll(key).length !== 1 || !/^\d{13}$/.test(value) ||
+              Math.abs(Number(value) - Date.now()) > 86_400_000) return false;
+        } else if (key === "_dbg") {
+          if (url.searchParams.getAll(key).length !== 1 || value !== "1") return false;
+        } else if (key === "gad_source" || key === "gad_campaignid") {
           if (!/^\d{1,24}$/.test(value)) return false;
         } else if (key === "gclsrc") {
           if (!/^[a-z.]{1,24}$/i.test(value)) return false;

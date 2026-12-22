@@ -39,7 +39,7 @@ async function run() {
   } }).outputText;
   const exports = {};
   vm.runInNewContext(js, {
-    exports, require: name => mocks[name] || require(name), crypto, AbortSignal, AbortController,
+    requestAnimationFrame: fn => fn(), exports, require: name => mocks[name] || require(name), crypto, AbortSignal, AbortController,
     URLSearchParams, Uint8Array, document, setTimeout, setInterval, clearTimeout, clearInterval,
     addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events),
     localStorage: { getItem: key => preferences.get(key), setItem: (key, value) => preferences.set(key, value) },
@@ -91,6 +91,49 @@ async function run() {
     await navigate('/college-admissions/');
     assert.equal(requests.filter(method => method === 'POST').length, 2, 'withdrawal stops further recording');
     assert.equal(tree.root.findByType('footer').findByProps({ 'aria-controls': 'visit-history-options' }).props['aria-expanded'], false);
+    const key = 'sos_measurement_preference_v1';
+    const legacy = { choice: 'yes', until: Date.now() + 600000, token: 'a'.repeat(64) };
+    const review = () => tree.root.findAllByProps({ 'aria-label': 'Google cookie settings' }).length;
+    const mount = async (route, preference) => {
+      await act(async () => { tree.unmount(); });
+      path = route;
+      preferences.set(key, JSON.stringify(preference));
+      await act(async () => { tree = create(component()); });
+    };
+    await mount('/about-us/', legacy);
+    assert.equal(review(), 0);
+    await navigate('/purchase/');
+    assert.equal(review(), 1);
+    const before = google.length;
+    await click(tree.root, 'Dismiss');
+    assert.equal(review(), 0);
+    await navigate('/info-form/');
+    assert.equal(review(), 0);
+    assert.equal(google.length, before);
+    assert.deepEqual(JSON.parse(preferences.get(key)), legacy);
+    for (const route of ['/purchase/', '/info-form/']) {
+      for (const pref of [{ ...legacy, googleMeasurement: true }, { ...legacy, googleMeasurement: false }, { choice: 'no', until: legacy.until }]) {
+        await mount(route, pref);
+        assert.equal(review(), 0);
+      }
+      await mount(route, legacy);
+      assert.equal(review(), 1);
+      assert.equal(google.at(-1), false);
+      const count = google.length;
+      await click(tree.root, 'Review settings');
+      assert.equal(review(), 0);
+      assert.equal(tree.root.findByProps({ id: 'visit-history-options' }).props.hidden, false);
+      assert.deepEqual(JSON.parse(preferences.get(key)), legacy);
+      assert.equal(google.length, count, 'opening the existing panel cannot change permission');
+      const action = route === '/purchase/' ? 'Accept' : 'Decline';
+      await click(tree.root, action);
+      assert.equal(google.at(-1), action === 'Accept');
+      assert.equal(review(), 0);
+      const saved = JSON.parse(preferences.get(key));
+      assert.equal(saved.googleMeasurement, action === 'Accept');
+      if (action === 'Accept') assert.equal(saved.until, legacy.until);
+    }
+    console.log('PASS: purchase-only access to existing settings, no automatic permission changes.');
     console.log('PASS: ignored prompt, explicit Accept, footer settings and withdrawal with capture disabled.');
   } finally {
     await act(async () => { tree?.unmount(); });

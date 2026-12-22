@@ -9,6 +9,8 @@ const storedChoice = () => readPreference()?.choice ?? null;
 export function JourneyAttribution() {
   const path=usePathname(), search=useSearchParams().toString();
   const [choice,setChoice]=useState<string|null>(null),[ready,setReady]=useState(false),[open,setOpen]=useState(false);
+  const [historyOnly, setHistoryOnly] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
   const bar = useRef<HTMLElement>(null);
   const spacer = useRef<HTMLDivElement>(null);
   const focusMainAfterChoice = useRef(false);
@@ -37,6 +39,8 @@ export function JourneyAttribution() {
   useEffect(()=>{
     const restore=()=>{
       const p=readPreference(), value=p?.choice ?? null;
+      // The original visit-history prompt did not ask about Google cookies.
+      setHistoryOnly(value === "yes" && p?.googleMeasurement === undefined);
       currentChoice.current=value;expiresAt.current=p?.until ?? 0;consentToken.current=p?.token;
       acknowledgedWithdrawal.current=p?.withdrawn===true ? p.token ?? "cookie" : null;
       memoryOnly.current=false;
@@ -120,6 +124,7 @@ export function JourneyAttribution() {
     }
   }, [choice]);
   function choose(value:Exclude<Choice,null>){
+    setHistoryOnly(false);
     focusMainAfterChoice.current = choice === null;
     if(value==="no")fallbackProof.current=withdrawalProof;
     const renew=value!=="yes" || currentChoice.current!=="yes" || !consentToken.current || Date.now()>=expiresAt.current;
@@ -167,15 +172,34 @@ export function JourneyAttribution() {
   );
 
   const footer = document.getElementById("visit-history-settings");
+  const review = historyOnly && choice === "yes" && !dismissed && !open &&
+    /^\/(purchase|info-form)\/?$/.test(path);
   return footer && createPortal(
     <section aria-label="Optional visit history" className="mb-2 text-sm text-white">
+      {review && (
+        <div role="region" aria-label="Google cookie settings"
+          className="fixed inset-x-0 bottom-0 z-40 flex flex-wrap items-center justify-center gap-x-3 border-t border-slate-200 bg-white px-2 pb-[env(safe-area-inset-bottom)] text-[13px] text-navy sm:justify-end">
+          <span>Google cookies are off.</span>
+          <button type="button" className="min-h-11 underline underline-offset-2" onClick={() => {
+            setDismissed(true);
+            setOpen(true);
+            requestAnimationFrame(() => {
+              settingsButton.current?.focus({ preventScroll: true });
+              settingsButton.current?.scrollIntoView({ block: "start" });
+            });
+          }}>Review settings</button>
+          <button type="button" className="min-h-11" onClick={() => setDismissed(true)}>Dismiss</button>
+        </div>
+      )}
       <button type="button" ref={settingsButton} aria-expanded={open} aria-controls="visit-history-options"
         className="min-h-11 underline underline-offset-2" onClick={() => setOpen(!open)}>
         Visit-history settings
       </button>
       <div id="visit-history-options" hidden={!open} className="max-w-3xl pb-3">
         <p className="mb-2">
-          {choice === "yes" ? "Your preference is Accept." : choice === "no" ? "Your preference is Decline." : "Optional visit history is off."}
+          {historyOnly && choice === "yes"
+            ? "SOS visit history is on. Accept adds Google measurement cookies. Decline turns both off."
+            : choice === "yes" ? "Your preference is Accept." : choice === "no" ? "Your preference is Decline." : "Optional visit history is off."}
         </p>
         {!captureEnabled && <p className="mb-2">SOS visit history is paused or unavailable.</p>}
         <p className="mb-2">{explanation}</p>

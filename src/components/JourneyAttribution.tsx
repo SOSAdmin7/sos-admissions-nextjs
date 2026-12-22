@@ -4,24 +4,24 @@ import { createPortal } from "react-dom";
 import { usePathname, useSearchParams } from "next/navigation";
 import { setJourneyPending } from "@/lib/journey-client";
 import { campaignKeys } from "@/lib/attribution";
-import { applyMeasurementStorage, preferenceKey as key, readPreference, type Choice } from "@/lib/measurement-consent";
+import { applyMeasurementStorage, preferenceKey as key, readPreference, tabRefusal, type Choice } from "@/lib/measurement-consent";
 const storedChoice = () => readPreference()?.choice ?? null;
 type Preference = ReturnType<typeof readPreference>;
 
 // Serialize this site's preference writes across tabs. No network operations
-// happen inside the lock. A storage recheck also runs on older browsers.
-async function withPreferenceLock(write: () => void) {
+// happen inside the lock. Only refusals are allowed without a lock.
+async function withPreferenceLock(write: (locked: boolean) => void) {
   let started = false;
   try {
     if (typeof navigator !== "undefined" && navigator.locks?.request) {
-      await navigator.locks.request(key, () => { started = true; write(); });
+      await navigator.locks.request(key, () => { started = true; write(true); });
       return;
     }
   } catch (error) {
     if (started) throw error;
     // Restricted storage can make the Web Locks API unavailable as well.
   }
-  write();
+  write(false);
 }
 
 function sameChoice(a: Preference, b: Preference) {
@@ -77,7 +77,7 @@ export function JourneyAttribution() {
     acknowledgedWithdrawal.current = p?.withdrawn === true ? p.token ?? "cookie" : null;
     memoryOnly.current = false;
     active.current?.abort();
-    setCannotSaveRefusal(false);
+    setCannotSaveRefusal(!!tabRefusal());
     setShown(p);
     applyMeasurementStorage(value === "yes" && p?.googleMeasurement === true);
   }, []);
@@ -142,6 +142,12 @@ export function JourneyAttribution() {
             acknowledgedWithdrawal.current = token ?? "cookie";
           }
           await withPreferenceLock(() => {
+            try {
+              const pending = tabRefusal();
+              if (pending && pending.token === token && pending.until === deadline) {
+                sessionStorage.setItem(key, JSON.stringify({ ...pending, withdrawn: true }));
+              }
+            } catch { /* Keep the pending refusal for a later retry. */ }
             try{const stored=JSON.parse(localStorage.getItem(key)||"null");
               if(stored?.choice==="no" && stored.token===token && stored.until===deadline)localStorage.setItem(key,JSON.stringify({...stored,withdrawn:true}));
             }catch{/* In-memory acknowledgement still avoids repeat requests in this tab. */}
@@ -163,7 +169,7 @@ export function JourneyAttribution() {
     }
   }, [choice, needsCookieUpdate]);
   function choose(value: Exclude<Choice, null>) {
-    void withPreferenceLock(() => {
+    void withPreferenceLock(locked => {
       // Compare with the choice displayed at click time, even if the other
       // tab's storage event has not yet been delivered. Decline takes priority.
       let unavailable = false;
@@ -172,6 +178,15 @@ export function JourneyAttribution() {
         restore();
         setOpen(false);
         return;
+      }
+      if (value === "yes") {
+        const pending = tabRefusal();
+        const persistent = readPreference(() => { unavailable = true; }, true);
+        // A newer persistent refusal must not be replaced by an older tab.
+        if (!locked || unavailable || (pending && persistent?.choice === "no" && !sameChoice(pending, persistent))) {
+          setGrantUnavailable(true);
+          return;
+        }
       }
       const renew = value !== "yes" || choice !== "yes" || !shown?.token || Date.now() >= deadline;
       let token = saved?.token ?? consentToken.current;
@@ -197,6 +212,17 @@ export function JourneyAttribution() {
           memoryOnly.current = false;
         } catch {
           setCannotSaveRefusal(true);
+        }
+      }
+      try {
+        if (memoryOnly.current && value === "no") sessionStorage.setItem(key, JSON.stringify(next));
+        else if (tabRefusal()) sessionStorage.removeItem(key);
+      } catch {
+        // Never grant when a fallback refusal could not be cleared.
+        if (value === "yes") {
+          try { localStorage.removeItem(key); } catch { /* The refusal remains in this tab. */ }
+          setGrantUnavailable(true);
+          return;
         }
       }
       if (value === "yes" && !sameChoice(readPreference(), next)) {

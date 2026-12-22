@@ -36,11 +36,17 @@ async function run() {
     setItem: (k,v) => { if (blockWrites) throw new Error('no write'); preferences.set(k,v); },
     removeItem: k => { if (blockRemoval) throw new Error('no removal'); preferences.delete(k); },
   };
+  const tab = new Map();
+  const sessionStorage = {
+    getItem: k => tab.get(k) ?? null,
+    setItem: (k,v) => tab.set(k,v),
+    removeItem: k => tab.delete(k),
+  };
   const measurement = {};
   const compiled = ts.transpileModule(fs.readFileSync('src/lib/measurement-consent.ts', 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
   }).outputText;
-  vm.runInNewContext(compiled, { exports: measurement, localStorage, require: () => ({}) });
+  vm.runInNewContext(compiled, { exports: measurement, localStorage, sessionStorage, require: () => ({}) });
   const mocks = {
     '@/lib/measurement-consent': { ...measurement, applyMeasurementStorage: value => google.push(value) },
     'next/navigation': { usePathname: () => path, useSearchParams: () => new URLSearchParams() },
@@ -60,7 +66,7 @@ async function run() {
     navigator: { locks }, exports, require: name => mocks[name] || require(name), crypto, AbortSignal, AbortController,
     URLSearchParams, Uint8Array, document, setTimeout, setInterval, clearTimeout, clearInterval,
     addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events),
-    localStorage,
+    localStorage, sessionStorage,
     fetch: async (url, options) => {
       assert.equal(url, '/api/journey/');
       requests.push(options.method || 'GET');
@@ -236,6 +242,7 @@ async function run() {
     await act(async () => { tree = create(component()); });
     assert.equal(google.at(-1), false, 'reload cannot revive the previous grant');
     blockWrites = false;
+    tab.clear();
     console.log('PASS: failed Decline removes the prior grant for reloads and storage listeners.');
     blockReads = true;
     await sync(refusal);
@@ -253,6 +260,10 @@ async function run() {
     await act(async () => { tree = create(component()); });
     assert.equal(google.at(-1), false, 'storage without removal rights cannot restore a grant');
     blockWrites = blockRemoval = false;
+    await act(async () => { tree.unmount(); });
+    await act(async () => { tree = create(component()); });
+    assert.equal(google.at(-1), false, 'the tab keeps its refusal when local storage access returns');
+    tab.clear();
     await sync(updated);
     await click(tree.root, 'Visit-history settings');
     pauseDelete = true;
@@ -267,8 +278,33 @@ async function run() {
     assert.equal(measurement.readPreference().withdrawn, true, 'pending withdrawal retries on reload');
     await act(async () => { resumeDelete(); });
     console.log('PASS: real preference reader, blocked reads, unavailable mutations and reload during withdrawal.');
-    // Browsers lacking Web Locks still check for an intervening storage write.
+    await sync(updated);
+    await click(tree.root, 'Visit-history settings');
+    blockWrites = true;
+    pauseDelete = true;
+    await click(tree.root, 'Decline');
+    assert.equal(typeof pauseDelete, 'function');
+    assert.equal(preferences.has(key), false);
+    const outstanding = pauseDelete;
+    pauseDelete = null;
+    const before = deletions.length;
+    await act(async () => { tree.unmount(); });
+    await act(async () => { tree = create(component()); });
+    assert.equal(google.at(-1), false);
+    // The token can be sent before the cookie proof resolves, then with proof.
+    assert.ok(deletions.length > before && deletions.length <= before + 2, 'retry the same withdrawal on reload');
+    assert.ok(deletions.slice(before).every(id => id === updated.token));
+    assert.equal(deletions.at(-1), updated.token);
+    assert.equal(measurement.readPreference().withdrawn, true);
+    await act(async () => { outstanding(); });
+    blockWrites = false;
+    tab.clear();
+    // No new grant without a lock, even when no refusal is visible yet.
     locks.request = undefined;
+    await sync(legacy);
+    await click(tree.root, 'Accept');
+    assert.deepEqual(JSON.parse(preferences.get(key)), legacy, 'a grant cannot race an unlocked withdrawal');
+    assert.equal(google.at(-1), false);
     await sync(legacy);
     writeRefusal();
     await click(tree.root, 'Accept');

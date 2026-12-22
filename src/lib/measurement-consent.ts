@@ -7,13 +7,16 @@ const phoneStorageKey = phoneLabel + ",3109514008";
 export const preferenceKey = "sos_measurement_preference_v1";
 export type Choice = "yes" | "no" | null;
 
-export function readPreference() {
+export function readPreference(onUnavailable?: () => void) {
   try {
     const p = JSON.parse(localStorage.getItem(preferenceKey) || "null");
     if (!p || !Number.isFinite(p.until) || p.until <= Date.now()) return null;
     if (p.choice !== "no" && !(p.choice === "yes" && /^[a-f0-9]{64}$/.test(p.token ?? ""))) return null;
+    // Do not reuse a grant from storage that cannot be cleared. The reserved
+    // probe is never populated and creates no browser identifier or record.
+    if (p.choice === "yes") localStorage.removeItem(preferenceKey + ":removal-probe");
     return p as { choice: "yes" | "no"; until: number; token?: string; withdrawn?: boolean; googleMeasurement?: boolean };
-  } catch { return null; }
+  } catch { onUnavailable?.(); return null; }
 }
 
 export function isMeasurementHost(host: string) {

@@ -15,7 +15,7 @@ async function run() {
   const events = new EventTarget();
   let mainFocused = false;
   let lockRequests = 0;
-  let blockWrites = false;
+  let blockWrites = false, blockReads = false, blockRemoval = false;
   let pauseDelete;
   const deletions = [];
   let pendingWrite;
@@ -31,14 +31,18 @@ async function run() {
     getElementById: id => id === 'visit-history-settings' ? footer : null,
   });
   const google = [];
+  const localStorage = {
+    getItem: k => { if (blockReads) throw new Error('no read'); return preferences.get(k) ?? null; },
+    setItem: (k,v) => { if (blockWrites) throw new Error('no write'); preferences.set(k,v); },
+    removeItem: k => { if (blockRemoval) throw new Error('no removal'); preferences.delete(k); },
+  };
+  const measurement = {};
+  const compiled = ts.transpileModule(fs.readFileSync('src/lib/measurement-consent.ts', 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
+  }).outputText;
+  vm.runInNewContext(compiled, { exports: measurement, localStorage, require: () => ({}) });
   const mocks = {
-    '@/lib/measurement-consent': { preferenceKey: 'sos_measurement_preference_v1',
-      readPreference: () => {
-        const pref = JSON.parse(preferences.get('sos_measurement_preference_v1') || 'null');
-        return pref?.until > Date.now() ? pref : null;
-      },
-      applyMeasurementStorage: value => google.push(value),
-    },
+    '@/lib/measurement-consent': { ...measurement, applyMeasurementStorage: value => google.push(value) },
     'next/navigation': { usePathname: () => path, useSearchParams: () => new URLSearchParams() },
     'react-dom': { createPortal: (content, host) => {
       assert.equal(host, footer);
@@ -56,10 +60,7 @@ async function run() {
     navigator: { locks }, exports, require: name => mocks[name] || require(name), crypto, AbortSignal, AbortController,
     URLSearchParams, Uint8Array, document, setTimeout, setInterval, clearTimeout, clearInterval,
     addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events),
-    localStorage: { getItem: key => preferences.get(key), removeItem: key => preferences.delete(key), setItem: (key, value) => {
-      if (blockWrites) throw new Error('restricted storage');
-      preferences.set(key, value);
-    } },
+    localStorage,
     fetch: async (url, options) => {
       assert.equal(url, '/api/journey/');
       requests.push(options.method || 'GET');
@@ -206,8 +207,8 @@ async function run() {
     await sync(legacy);
     blockWrites = true;
     await click(tree.root, 'Accept');
+    assert.equal(google.at(-1), false, 'a failed Accept must stay limited');
     blockWrites = false;
-    await click(tree.root, 'Visit-history settings');
     preferences.delete(key);
     await click(tree.root, 'Accept');
     assert.equal(google.at(-1), false, 'a failed write and subsequent clear must not revive the old preference');
@@ -236,6 +237,36 @@ async function run() {
     assert.equal(google.at(-1), false, 'reload cannot revive the previous grant');
     blockWrites = false;
     console.log('PASS: failed Decline removes the prior grant for reloads and storage listeners.');
+    blockReads = true;
+    await sync(refusal);
+    await click(tree.root, 'Accept');
+    assert.equal(google.at(-1), false, 'a failed read cannot be treated as a blank choice');
+    assert.deepEqual(JSON.parse(preferences.get(key)), refusal);
+    blockReads = false;
+    await sync(updated);
+    await click(tree.root, 'Visit-history settings');
+    blockWrites = blockRemoval = true;
+    await click(tree.root, 'Decline');
+    assert.equal(google.at(-1), false);
+    assert.equal(tree.root.findAllByProps({role:'alert'}).length, 1);
+    await act(async () => { tree.unmount(); });
+    await act(async () => { tree = create(component()); });
+    assert.equal(google.at(-1), false, 'storage without removal rights cannot restore a grant');
+    blockWrites = blockRemoval = false;
+    await sync(updated);
+    await click(tree.root, 'Visit-history settings');
+    pauseDelete = true;
+    await click(tree.root, 'Decline');
+    assert.equal(typeof pauseDelete, 'function');
+    assert.equal(measurement.readPreference().choice, 'no');
+    await act(async () => { tree.unmount(); });
+    const resumeDelete = pauseDelete;
+    pauseDelete = null;
+    await act(async () => { tree = create(component()); });
+    assert.equal(google.at(-1), false);
+    assert.equal(measurement.readPreference().withdrawn, true, 'pending withdrawal retries on reload');
+    await act(async () => { resumeDelete(); });
+    console.log('PASS: real preference reader, blocked reads, unavailable mutations and reload during withdrawal.');
     // Browsers lacking Web Locks still check for an intervening storage write.
     locks.request = undefined;
     await sync(legacy);

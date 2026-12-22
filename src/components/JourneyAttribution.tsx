@@ -42,6 +42,7 @@ export function JourneyAttribution() {
   const spacer = useRef<HTMLDivElement>(null);
   const focusMainAfterChoice = useRef(false);
   const settingsButton=useRef<HTMLButtonElement>(null);
+  const [grantUnavailable, setGrantUnavailable] = useState(false);
   const [cannotSaveRefusal, setCannotSaveRefusal] = useState(false);
   const [withdrawPending,setWithdrawPending]=useState(false);
   const [captureEnabled,setCaptureEnabled]=useState(false),[visitFailed,setVisitFailed]=useState(false),[retry,setRetry]=useState(0);
@@ -65,7 +66,9 @@ export function JourneyAttribution() {
     return ()=>{stopped=true;controller.abort();document.removeEventListener("visibilitychange",visible);removeEventListener("online",check);clearInterval(timer);};
   },[path,search,retry]);
   const restore = useCallback(() => {
-    const p = readPreference(), value = p?.choice ?? null;
+    let unavailable = false;
+    const p = readPreference(() => { unavailable = true; }), value = p?.choice ?? null;
+    setGrantUnavailable(unavailable);
     currentChoice.current = value;
     expiresAt.current = p?.until ?? 0;
     consentToken.current = p?.token;
@@ -163,46 +166,53 @@ export function JourneyAttribution() {
     void withPreferenceLock(() => {
       // Compare with the choice displayed at click time, even if the other
       // tab's storage event has not yet been delivered. Decline takes priority.
-      const saved = readPreference();
-      if (value === "yes" && !sameChoice(saved, shown)) {
+      let unavailable = false;
+      const saved = readPreference(() => { unavailable = true; });
+      if (value === "yes" && (unavailable || !sameChoice(saved, shown))) {
         restore();
         setOpen(false);
         return;
       }
-      focusMainAfterChoice.current = choice === null || needsCookieUpdate;
-      if (value === "no") {
-        fallbackProof.current = withdrawalProof;
-        consentToken.current = saved?.token ?? consentToken.current;
-      }
       const renew = value !== "yes" || choice !== "yes" || !shown?.token || Date.now() >= deadline;
+      let token = saved?.token ?? consentToken.current;
       if (value === "yes" && renew) {
-        consentToken.current = Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");
+        token = Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,"0")).join("");
       }
-      if (!needsCookieUpdate || renew) active.current?.abort();
-      currentChoice.current = value;
-      expiresAt.current = renew ? Date.now() + 90*86400000 : deadline;
-      const next = { choice: value, until: expiresAt.current, token: consentToken.current, googleMeasurement: value === "yes" };
-      setShown(next);
-      setOpen(false);
-      setVisitFailed(false);
+      const next = { choice: value, until: renew ? Date.now() + 90*86400000 : deadline, token, googleMeasurement: value === "yes" };
       setCannotSaveRefusal(false);
+      setGrantUnavailable(false);
       try {
         localStorage.setItem(key, JSON.stringify(next));
         memoryOnly.current = false;
       } catch {
+        if (value === "yes") {
+          setGrantUnavailable(true);
+          return;
+        }
         memoryOnly.current = true;
-        if (value === "no") {
-          // Even at quota, removing the old permission can still succeed.
-          // Notify other tabs via removal, then retry the smaller refusal.
-          try {
-            localStorage.removeItem(key);
-            localStorage.setItem(key, JSON.stringify({choice: value, until: next.until, token: next.token}));
-            memoryOnly.current = false;
-          } catch {
-            setCannotSaveRefusal(true);
-          }
+        // Even at quota, removing the old permission can still succeed.
+        try {
+          localStorage.removeItem(key);
+          localStorage.setItem(key, JSON.stringify({choice: value, until: next.until, token}));
+          memoryOnly.current = false;
+        } catch {
+          setCannotSaveRefusal(true);
         }
       }
+      if (value === "yes" && !sameChoice(readPreference(), next)) {
+        restore();
+        setGrantUnavailable(true);
+        return;
+      }
+      focusMainAfterChoice.current = choice === null || needsCookieUpdate;
+      if (value === "no") fallbackProof.current = withdrawalProof;
+      if (!needsCookieUpdate || renew) active.current?.abort();
+      currentChoice.current = value;
+      expiresAt.current = next.until;
+      consentToken.current = token;
+      setShown(next);
+      setOpen(false);
+      setVisitFailed(false);
       applyMeasurementStorage(value==="yes");
       settingsButton.current?.focus();
     });
@@ -227,6 +237,7 @@ export function JourneyAttribution() {
     {" "}<a className="underline underline-offset-2" href="/privacy-policy/">Privacy policy</a>
   </>;
   const actions = <>
+    {grantUnavailable && <span role="status">Your browser could not verify cookie settings.</span>}
     <button type="button" className={actionStyle + " bg-steel-mist"} disabled={withdrawPending} onClick={() => choose("yes")}>Accept</button>
     <button type="button" className={actionStyle + " bg-white"} onClick={() => choose("no")}>Decline</button>
   </>;

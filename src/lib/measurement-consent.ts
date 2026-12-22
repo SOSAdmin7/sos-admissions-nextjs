@@ -7,31 +7,13 @@ const phoneStorageKey = phoneLabel + ",3109514008";
 export const preferenceKey = "sos_measurement_preference_v1";
 export type Choice = "yes" | "no" | null;
 
-// A failed persistent withdrawal can still survive a reload of this tab.
-// This fallback is only ever a refusal. It cannot grant permission.
-export function tabRefusal() {
-  try {
-    if (typeof sessionStorage === "undefined") return null;
-    const p = JSON.parse(sessionStorage.getItem(preferenceKey) || "null");
-    if (p?.choice !== "no" || !Number.isFinite(p.until) || p.until <= Date.now()) return null;
-    return p as { choice: "no"; until: number; token?: string; withdrawn?: boolean; googleMeasurement?: false };
-  } catch { return null; }
-}
-
-export function readPreference(onUnavailable?: () => void, persistentOnly = false) {
-  if (!persistentOnly) {
-    const denied = tabRefusal();
-    if (denied) return denied;
-  }
+export function readPreference() {
   try {
     const p = JSON.parse(localStorage.getItem(preferenceKey) || "null");
     if (!p || !Number.isFinite(p.until) || p.until <= Date.now()) return null;
     if (p.choice !== "no" && !(p.choice === "yes" && /^[a-f0-9]{64}$/.test(p.token ?? ""))) return null;
-    // Do not reuse a grant from storage that cannot be cleared. The reserved
-    // probe is never populated and creates no browser identifier or record.
-    if (p.choice === "yes") localStorage.removeItem(preferenceKey + ":removal-probe");
     return p as { choice: "yes" | "no"; until: number; token?: string; withdrawn?: boolean; googleMeasurement?: boolean };
-  } catch { onUnavailable?.(); return null; }
+  } catch { return null; }
 }
 
 export function isMeasurementHost(host: string) {

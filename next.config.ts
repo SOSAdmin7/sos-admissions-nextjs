@@ -379,6 +379,15 @@ const nextConfig: NextConfig = {
           { key: "Referrer-Policy", value: "origin-when-cross-origin" },
         ],
       },
+      // Wufoo may return inside the embedded contact form. Allow this one
+      // confirmation in a first-party frame. External framing stays blocked.
+      {
+        source: "/thank-you/",
+        headers: [
+          { key: "X-Frame-Options", value: "SAMEORIGIN" },
+          { key: "Content-Security-Policy", value: "frame-ancestors 'self'" },
+        ],
+      },
       {
         source: "/review/:path*",
         headers: [

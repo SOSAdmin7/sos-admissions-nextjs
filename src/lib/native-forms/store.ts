@@ -74,8 +74,10 @@ export async function saveSubmission(submission: Submission, ip: string, visitor
       throw new FormError("Too many attempts. Please try again in 15 minutes.", 429);
     }
     await client.query("BEGIN");
+    // Keep the original payload digest for retries from older tabs, but never
+    // record a new advertising opt-in, even if a stale client sends true.
     const saved = await client.query(`INSERT INTO native_form_submissions (id, kind, fields, payload_hash, measurement_consent)
-      VALUES ($1, $2, $3::jsonb, $4, $5) ON CONFLICT (id) DO NOTHING RETURNING id`, [submission.id, submission.kind, JSON.stringify(submission.fields), digest, submission.measurementConsent]);
+      VALUES ($1, $2, $3::jsonb, $4, FALSE) ON CONFLICT (id) DO NOTHING RETURNING id`, [submission.id, submission.kind, JSON.stringify(submission.fields), digest]);
     if (saved.rowCount === 0) {
       const old = await client.query("SELECT payload_hash FROM native_form_submissions WHERE id = $1", [submission.id]);
       if (old.rows[0]?.payload_hash !== digest) throw new FormError("The form changed. Please reload and try again.", 409);

@@ -8,25 +8,9 @@ import { awaitJourneyAttribution } from "@/lib/journey-client";
 import { forms, type FormKind } from "@/lib/native-forms/fields";
 import { MAX_TEXT_LENGTH } from "@/lib/native-forms/validation";
 
-type MeasurementData = { email: string; phone_number?: string };
-type MeasurementWindow = Window & { dataLayer?: unknown[]; sosNativeFormUserData?: () => MeasurementData | undefined };
-
-function publishMeasurementData(w: MeasurementWindow, email: string, phone: string, consent: boolean) {
-  const normalizedPhone = phone.trim().replace(/[ ().-]/g, "");
-  let data: MeasurementData | undefined = consent ? { email: email.trim() } : undefined;
-  if (data && /^\+[1-9]\d{6,14}$/.test(normalizedPhone)) data.phone_number = normalizedPhone;
-
-  const expiresAt = performance.now() + 30_000;
-  const read = () => w.sosNativeFormUserData === read && performance.now() < expiresAt && data ? { ...data } : undefined;
-  const clear = () => {
-    data = undefined;
-    window.clearTimeout(timer);
-    if (w.sosNativeFormUserData === read) delete w.sosNativeFormUserData;
-  };
-  const timer = window.setTimeout(clear, 30_000);
-  w.sosNativeFormUserData = read;
-  return clear;
-}
+// These forms collect admissions information only. The ordinary success
+// event does not grant Google access to email addresses or phone numbers.
+const measurementConsent = false;
 
 export function NativeAdmissionsForm({ kind, available }: { kind: FormKind; available: boolean }) {
   const spec = forms[kind];
@@ -35,17 +19,14 @@ export function NativeAdmissionsForm({ kind, available }: { kind: FormKind; avai
   const successRef = useRef<HTMLDivElement>(null);
   const inFlight = useRef(false);
   const mounted = useRef(false);
-  const clearMeasurementData = useRef<(() => void) | undefined>(undefined);
   const [hydrated, setHydrated] = useState(false);
   useEffect(() => {
     mounted.current = true;
     setHydrated(true);
     return () => {
       mounted.current = false;
-      clearMeasurementData.current?.();
     };
   }, []);
-  const [measurementConsent, setMeasurementConsent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [complete, setComplete] = useState(false);
@@ -59,6 +40,9 @@ export function NativeAdmissionsForm({ kind, available }: { kind: FormKind; avai
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    // Stop the submit in capture, before document-level auto-collection. The
+    // event below runs after a successful save, without the contact fields.
+    event.stopPropagation();
     if (inFlight.current || complete) return;
     inFlight.current = true;
     setBusy(true); setError("");
@@ -91,7 +75,7 @@ export function NativeAdmissionsForm({ kind, available }: { kind: FormKind; avai
       if (!mounted.current) return;
       // Remove the saved answers from the DOM before publishing the tracking event.
       flushSync(() => setComplete(true));
-      const w: MeasurementWindow = window;
+      const w = window;
       let leaving = false;
       const leave = () => {
         if (!mounted.current || kind !== "ordering" || leaving) return;
@@ -102,18 +86,14 @@ export function NativeAdmissionsForm({ kind, available }: { kind: FormKind; avai
       if (kind === "ordering") window.setTimeout(leave, 1600);
       try {
         if (["sosadmissions.com", "www.sosadmissions.com"].includes(w.location.hostname)) {
-          clearMeasurementData.current?.();
-          const clearData = publishMeasurementData(w, fields.Field4, fields[kind === "ordering" ? "Field326" : "Field8"], measurementConsent);
-          clearMeasurementData.current = clearData;
-          const finish = publishFormMeasurement(measurementConsent, {
+          publishFormMeasurement(measurementConsent, {
             event: "sos_native_form_submitted",
             form_name: kind,
             form_submission_id: result.id,
-            enhanced_conversion_consent: measurementConsent ? "granted" : "denied",
+            enhanced_conversion_consent: "denied",
             eventCallback: leave,
             eventTimeout: 1500,
-          }, clearData);
-          clearMeasurementData.current = finish ?? clearData;
+          });
         }
       } catch { /* The saved submission remains successful if tracking fails. */ }
     } catch (failure) {
@@ -145,7 +125,7 @@ export function NativeAdmissionsForm({ kind, available }: { kind: FormKind; avai
           <p className="mt-2">{kind === "ordering" ? "Continue to the secure payment page to complete your purchase." : "Thank you. We have received your information."}</p>
           {kind === "ordering" && <Link href="/payment/" className="mt-3 inline-block font-semibold underline">Continue to payment</Link>}
         </div>}
-        {!complete && <form id={`sos-${kind}-form`} method="post" action="/api/native-forms/" onSubmit={submit} aria-busy={busy}>
+        {!complete && <form id={`sos-${kind}-form`} method="post" action="/api/native-forms/" onSubmitCapture={submit} aria-busy={busy}>
           <p className="mb-5 text-sm text-slate-600">Fields marked with * are required.</p>
           {spec.sectionHeading && <h2 className="mb-5 text-xl font-semibold text-navy">{spec.sectionHeading}</h2>}
           <fieldset disabled={busy || !available || !hydrated}>
@@ -159,11 +139,6 @@ export function NativeAdmissionsForm({ kind, available }: { kind: FormKind; avai
               </div>;
             })}
             <div hidden aria-hidden="true"><label htmlFor={`sos-${kind}-website`}>Website</label><input id={`sos-${kind}-website`} name="website" tabIndex={-1} autoComplete="off" /></div>
-            <label className="mb-5 flex items-start gap-3 text-sm text-slate-700">
-              <input className="mt-0.5 size-4 shrink-0 accent-blue-700" type="checkbox" name="measurementConsent"
-                checked={measurementConsent} disabled={uncertain} onChange={event => setMeasurementConsent(event.currentTarget.checked)} />
-              Allow SOS Admissions to share my email address and phone number with Google to measure advertising results. (Optional)
-            </label>
             <p className="mb-5 text-sm text-slate-600">We use this information to respond to your request. <Link href="/privacy-policy/" className="underline">Privacy policy</Link></p>
             <button type="submit" className="rounded-md bg-navy px-6 py-3 font-semibold text-white focus:outline-none focus:ring-2 focus:ring-blue-600 focus:ring-offset-2 disabled:opacity-60">{busy ? "Saving..." : uncertain ? "Retry submission" : kind === "ordering" ? "Continue to payment" : "Submit information"}</button>
           </fieldset>

@@ -188,7 +188,7 @@ if (databaseUrl) {
     await assert.rejects(saveSubmission({ ...submission, fields: { ...submission.fields, Field323: "Changed Test" } }, "test-idempotency"), (error: unknown) => error instanceof FormError && error.status === 409);
   });
 
-  test("persists consent at receipt and treats changed consent as a different payload", async () => {
+  test("never grants ad sharing on new submissions and still detects changed legacy retry payloads", async () => {
     const oldClient = valid();
     const declined = validateSubmission(oldClient);
     const optedIn = validateSubmission({ ...valid(), measurementConsent: true });
@@ -202,7 +202,7 @@ if (databaseUrl) {
         (error: unknown) => error instanceof FormError && error.status === 409);
       const { rows } = await getPool().query("SELECT measurement_consent, created_at FROM native_form_submissions WHERE id = $1", [submission.id]);
       assert.equal(rows.length, 1);
-      assert.equal(rows[0].measurement_consent, submission.measurementConsent);
+      assert.equal(rows[0].measurement_consent, false);
       assert.ok(rows[0].created_at instanceof Date);
     }
   });

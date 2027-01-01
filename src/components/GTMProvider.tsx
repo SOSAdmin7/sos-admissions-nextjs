@@ -2,7 +2,7 @@
 
 import { useEffect } from "react";
 import { usePathname } from "next/navigation";
-import { isMeasurementHost, measurementQueue, safeTagDocument } from "@/lib/measurement-consent";
+import { startMeasurement, enablePhoneMeasurement } from "@/lib/measurement-consent";
 
 const GTM_ID = "GTM-K86JCR92";
 const GOOGLE_ADS_ID = "AW-824664390";
@@ -18,15 +18,15 @@ export function GTMScript() {
   const pathname = usePathname();
 
   useEffect(() => {
-    if (!isMeasurementHost(window.location.hostname)) return;
-    measurementQueue();
-    if (!safeTagDocument()) return;
+    const queue = startMeasurement();
+    if (!queue) return;
     const w = window as unknown as TrackingWindow;
     if (!w.sosTrackingInitialized) {
       w.sosTrackingInitialized = true;
 
       w.gtag("js", new Date());
       w.gtag("config", GOOGLE_ADS_ID);
+      enablePhoneMeasurement(queue);
 
       // Load GTM
       w.dataLayer.push({ "gtm.start": new Date().getTime(), event: "gtm.js" });
@@ -46,7 +46,7 @@ export function GTMScript() {
   }, [pathname]);
 
   useEffect(() => {
-    if (!isMeasurementHost(window.location.hostname) || !safeTagDocument() || !pathname) return;
+    if (!pathname || !startMeasurement()) return;
     const w = window as unknown as TrackingWindow;
     const path = pathname.replace(/\/$/, "") + "/";
     // Pathname changes cover committed client navigation and back/forward.

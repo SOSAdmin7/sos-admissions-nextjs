@@ -15,7 +15,7 @@ const window = { location: { hostname: 'sosadmissions.com', origin: 'https://sos
 window.location.href = window.location.origin + '/';
 const consent = load('src/lib/measurement-consent.ts', {
   './attribution': load('src/lib/attribution.ts'), './phone-forwarding': load('src/lib/phone-forwarding.ts'),
-}, { window, document: { cookie: '', referrer: '' }, URLSearchParams, AbortSignal, setTimeout, clearTimeout, fetch: async () => ({ ok:true }) });
+}, { window, localStorage: {getItem: () => null}, document: { cookie: '', referrer: '' }, URLSearchParams, AbortSignal, setTimeout, clearTimeout, fetch: async () => ({ ok:true }) });
 const analytics = load('src/lib/site-analytics.ts', { './measurement-consent': consent }, { window });
 const { analyticsFormName, analyticsTargetPath, trackSiteEvent } = analytics;
 assert.equal(analyticsFormName('https://lasernailtherapy.wufoo.com/forms/xtn0e7d05hti4y/'), 'contact');

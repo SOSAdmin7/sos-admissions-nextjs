@@ -1,62 +1,61 @@
-import { campaignKeys, cleanTouch } from "./attribution";
-
+import { campaignKeys, cleanTouch, hasCampaign, hasClick, hasContact } from "./attribution";
 import { clearForwardingNumber, setForwardingNumber } from "./phone-forwarding";
 
 const phoneLabel = "k2zvCLyEzpQBEMbCnYkD";
-const phoneStorageKey = phoneLabel + ",3109514008";
 export const preferenceKey = "sos_measurement_preference_v1";
-export type Choice = "yes" | "no" | null;
+type Preference = {choice: "yes" | "no"; until: number; token?: string; withdrawalProof?: string; withdrawn?: boolean; googleMeasurement?: boolean};
+
+// The legacy choice is read-only. Never create an Accept or a journey token.
+function savedChoice(): Preference | null | undefined {
+  try {
+    const raw = localStorage.getItem(preferenceKey);
+    if (raw === null) return null;
+    const p = JSON.parse(raw);
+    if (p?.choice === "no") return p;
+    if (p?.choice !== "yes" || !Number.isFinite(p.until) || typeof p.token !== "string" ||
+        !/^[a-f0-9]{64}$/.test(p.token) || (p.googleMeasurement !== undefined && typeof p.googleMeasurement !== "boolean") ||
+        (p.withdrawn !== undefined && typeof p.withdrawn !== "boolean")) return;
+    return p;
+  } catch { /* An unreadable preference might contain a refusal. */ }
+}
 
 export function readPreference() {
-  try {
-    const p = JSON.parse(localStorage.getItem(preferenceKey) || "null");
-    if (!p || !Number.isFinite(p.until) || p.until <= Date.now()) return null;
-    if (p.choice !== "no" && !(p.choice === "yes" && /^[a-f0-9]{64}$/.test(p.token ?? ""))) return null;
-    return p as { choice: "yes" | "no"; until: number; token?: string; withdrawn?: boolean; googleMeasurement?: boolean };
-  } catch { return null; }
+  const p = savedChoice();
+  if (p?.choice === "no") return p;
+  return p && p.until > Date.now() && !p.withdrawn && p.googleMeasurement !== false ? p : null;
+}
+
+function measurementEnabled() {
+  const p = savedChoice();
+  return p === null || (p?.choice === "yes" && !p.withdrawn && p.googleMeasurement !== false);
 }
 
 export function isMeasurementHost(host: string) {
   return host === "sosadmissions.com" || host === "www.sosadmissions.com";
 }
 
-// Google tags can read the current document URL directly. Limit landing URLs
-// and same-site referrers to known campaign and diagnostic parameters. The origin-only
-// page_referrer override is best effort: Ads can still send referral context.
-// Skip external referrals containing recognizable contact fields or values.
-export function safeTagDocument() {
+// Tags can read both the document address and its referrer. Extra query keys
+// alone are harmless. Check values, path, keys and fragments for contact data.
+export function safeTagDocument(address = window.location.href) {
   try {
-    const landing = new URL(window.location.href);
-    for (const raw of [landing.href, document.referrer]) {
+    for (const raw of [address, document.referrer]) {
       if (!raw) continue;
       const url = new URL(raw);
-      if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) return false;
-      if (url.origin !== landing.origin && !isMeasurementHost(url.hostname)) {
-        for (const [key, value] of url.searchParams) {
-          const field = key.toLowerCase().replace(/[^a-z]/g, "");
-          if (/mail|phone|mobile|name|address|contact|client|patient|applicant|password|token/.test(field)) return false;
-          if (value.includes("@") || /(?:^|[^\d])\+?(?:\d[(). -]{0,4}){6,14}\d(?:$|[^\d])/.test(value)) return false;
-        }
-        continue;
-      }
-      if (url.hash && !/^#[a-z][a-z0-9_-]{0,79}$/i.test(url.hash)) return false;
+      if (!["https:", "http:"].includes(url.protocol) || url.username || url.password ||
+          hasContact(url.hostname) || hasContact(url.pathname) || hasContact(url.hash)) return false;
       for (const [key, value] of url.searchParams) {
-        // Tag Assistant adds a connection timestamp or a debug flag.
-        // Keep these outside attribution and validate all other fields as usual.
-        if (key === "gtm_debug") {
-          if (url.searchParams.getAll(key).length !== 1 || !/^\d{13}$/.test(value) ||
-              Math.abs(Number(value) - Date.now()) > 86_400_000) return false;
-        } else if (key === "_dbg") {
-          if (url.searchParams.getAll(key).length !== 1 || value !== "1") return false;
-        } else if (key === "gad_source" || key === "gad_campaignid") {
-          if (!/^\d{1,24}$/.test(value)) return false;
-        } else if (key === "gclsrc") {
-          if (!/^[a-z.]{1,24}$/i.test(value)) return false;
-        } else {
-          if (!campaignKeys.some(k => k === key)) return false;
-          const format = key.startsWith("utm_") ? /^[a-z0-9_.~ -]{1,200}$/i : /^[a-z0-9_.~-]{1,200}$/i;
-          if (!format.test(value)) return false;
-        }
+        if (hasContact(key)) return false;
+        // Bare numbers can be phone numbers. Treat a campaign ID as such
+        // only within a structured Google landing with an opaque click ID.
+        if (key === "gad_campaignid" && /^\d{10,11}$/.test(value) &&
+            url.searchParams.getAll(key).length === 1 &&
+            /^[1-9]$/.test(url.searchParams.get("gad_source") ?? "") &&
+            ["gclid", "wbraid", "gbraid"].some(name => {
+              const click = url.searchParams.get(name) ?? "";
+              return /^[A-Za-z0-9_-]{12,200}$/.test(click) && /[a-z]/i.test(click);
+            })) continue;
+        if (key === "gtm_debug" && /^\d{13}$/.test(value) && Math.abs(Date.now()-Number(value)) <= 86400000) continue;
+        if (hasContact(value, key)) return false;
       }
     }
     return true;
@@ -67,169 +66,188 @@ type GoogleWindow = Window & {
   dataLayer: unknown[];
   gtag: (...args: unknown[]) => void;
 };
-let endFormGrant: (() => void) | undefined;
 let initialized = false;
-let storageGranted = false;
-let attributionState: boolean | undefined;
-let pendingAttribution = Promise.resolve();
-let attributionGeneration = 0;
-let acknowledgedRemoval = -1;
-let storageSweeps: ReturnType<typeof setTimeout>[] = [];
-let removalRetry: ReturnType<typeof setTimeout> | undefined;
+let stopped = false;
+let pending: Promise<void> = Promise.resolve();
+let lastRecord = "";
+let activeWrite: AbortController | undefined;
 
-function removeAttributionCookie(generation: number, attempt = 1) {
-  pendingAttribution = pendingAttribution.then(async () => {
-    if (generation !== attributionGeneration || acknowledgedRemoval === generation) return;
-    try {
-      const response = await fetch("/api/attribution/", {
-        method: "DELETE", keepalive: true, signal: AbortSignal.timeout(5000),
-      });
-      if (response.ok) {
-        acknowledgedRemoval = generation;
-        return;
-      }
-    } catch { /* A network failure still needs a retry. */ }
-    if (generation === attributionGeneration && attempt < 3) {
-      removalRetry = setTimeout(() => removeAttributionCookie(generation, attempt + 1), attempt * 1000);
-    }
-  });
-}
-
-function cleanMeasurementStorage() {
-  let cookies = "";
-  try { cookies = document.cookie; } catch { /* Cookies can be blocked. */ }
-  for (const entry of cookies.split(";")) {
-    const name = entry.split("=")[0].trim();
-    if (!/^(_ga(?:_[A-Za-z0-9]+)?|_gcl_[a-zA-Z0-9_]+|_gac_[A-Za-z0-9_-]+|FPAU|FPGCL[A-Z]+)$/.test(name)) continue;
-    for (const domain of ["", "; Domain=sosadmissions.com"]) {
-      try { document.cookie = name + "=; Max-Age=0; Path=/; Secure; SameSite=Lax" + domain; } catch { /* Cookies can be blocked. */ }
-    }
-  }
-  try {
-    for (const key of ["sos_attribution_set", "sos_attribution_data", "_gcl_ls", phoneStorageKey, phoneStorageKey + "_expiresAt"]) localStorage.removeItem(key);
-  } catch { /* The browser can disable storage. */ }
-}
-
-function syncAttribution(granted: boolean) {
-  if (attributionState === granted) return;
-  attributionState = granted;
-  const generation = ++attributionGeneration;
-  clearTimeout(removalRetry);
-  for (const timer of storageSweeps) clearTimeout(timer);
-  storageSweeps = [];
-  if (!granted) {
-    cleanMeasurementStorage();
-    // An already-started tag can finish writing cookies after a rapid withdrawal.
-    storageSweeps = [250, 1000, 5000].map(delay => setTimeout(() => {
-      if (generation === attributionGeneration && !storageGranted) cleanMeasurementStorage();
-    }, delay));
-    removeAttributionCookie(generation);
-    return;
-  }
+function saveCampaign() {
   const params = new URLSearchParams(window.location.search);
   const touch = cleanTouch({
     path: window.location.pathname, referrer: document.referrer,
     ...Object.fromEntries(campaignKeys.map(k => [k, params.get(k)])),
   });
-  const attribution = {
-    utm_source: touch.utm_source || "", utm_medium: touch.utm_medium || "",
-    utm_campaign: touch.utm_campaign || "", utm_content: touch.utm_content || "",
-    utm_term: touch.utm_term || "", referrer: touch.referrer, landing_page: touch.path,
+  const {path, referrer, ...other} = touch;
+  const record = {
+    ...Object.fromEntries(campaignKeys.filter(k => other[k]).map(k => [k, other[k]])),
+    referrer, landing_page: path,
   };
-  // Serialize cookie writes with deletions, including a withdrawal that
-  // arrives while a previously authorized write is still in flight.
-  pendingAttribution = pendingAttribution.then(async () => {
-    if (generation !== attributionGeneration) return;
-    if (localStorage.getItem("sos_attribution_set")) return;
-    localStorage.setItem("sos_attribution_data", JSON.stringify(attribution));
-    if (touch.utm_source || touch.utm_medium || touch.utm_campaign || touch.referrer) {
-      const response = await fetch("/api/attribution/", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...attribution, consent: true }), signal: AbortSignal.timeout(5000),
-      });
-      if (!response.ok) return;
+  const serialized = JSON.stringify(record);
+  if (serialized === lastRecord) return;
+  lastRecord = serialized;
+  pending = pending.then(async () => {
+    if (stopped || !measurementEnabled()) return;
+    const prior = localStorage.getItem("sos_attribution_data");
+    const age = Date.now() - Number(localStorage.getItem("sos_attribution_set"));
+    const recent = age >= 0 && age < 90 * 86400000;
+    // Keep the first campaign, even when it has only UTM tags. A distinct
+    // paid click replaces it as a unit, without mixing two sources.
+    let keepSource = false;
+    if (recent && prior) {
+      try {
+        const first = cleanTouch(JSON.parse(prior));
+        keepSource = hasClick(touch)
+          ? Boolean((first.gclid && first.gclid === touch.gclid) ||
+              (first.gbraid && first.gbraid === touch.gbraid) ||
+              (first.wbraid && first.wbraid === touch.wbraid))
+          : hasCampaign(first) || !hasCampaign(touch);
+      } catch { /* Ignore an invalid local fallback. */ }
     }
-    if (generation === attributionGeneration) localStorage.setItem("sos_attribution_set", String(Date.now()));
-  }).catch(() => {});
+    const reuse = recent && prior && keepSource;
+    const pendingKey = "sos_attribution_pending";
+    if (reuse && localStorage.getItem(pendingKey) !== prior) return;
+    const payload = reuse ? prior : serialized;
+    const send = Boolean(reuse || hasCampaign(touch) || referrer);
+    if (!reuse) {
+      // Keep the local fallback independent of the server acknowledgment.
+      try {
+        localStorage.setItem("sos_attribution_data", serialized);
+        localStorage.setItem("sos_attribution_set", String(Date.now()));
+        if (send) localStorage.setItem(pendingKey, serialized);
+        else localStorage.removeItem(pendingKey);
+      } catch { /* A full device can still receive the server cookie. */ }
+    }
+    if (send) {
+      activeWrite = new AbortController();
+      try {
+        const signal = AbortSignal.any([activeWrite.signal, AbortSignal.timeout(5000)]);
+        const response = await fetch("/api/attribution/", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: payload, signal, keepalive: true,
+        });
+        if (signal.aborted || stopped || !measurementEnabled()) return;
+        if (!response.ok) throw new Error("Campaign unavailable");
+        if (localStorage.getItem(pendingKey) === payload) localStorage.removeItem(pendingKey);
+      } finally { activeWrite = undefined; }
+    }
+  }).catch(() => { lastRecord = ""; });
+}
+
+// A tag already loaded on a clean page can observe history changes before
+// React rerenders. Pause both destinations synchronously, including fragments.
+function guardNavigation(w: GoogleWindow) {
+  function check(url: string) {
+    if (stopped) return;
+    if (safeTagDocument(url)) {
+      if (nativeFormPath(new URL(url).pathname)) protectFormFields(w);
+      return;
+    }
+    // Google retains the previous address as its next virtual referrer.
+    // Do not resume in this document. A clean document starts independently.
+    stopped = true;
+    activeWrite?.abort();
+    Object.assign(w, {
+      "ga-disable-G-QKZ85G7M1L": true,
+      "ga-disable-AW-824664390": true,
+    });
+    clearForwardingNumber();
+  }
+  const current = () => {
+    check(w.location.href);
+    // Search-only updates may carry a new campaign but are not route views.
+    if (!stopped && measurementEnabled()) saveCampaign();
+  };
+  w.addEventListener?.("hashchange", current);
+  w.addEventListener?.("popstate", current);
+  w.addEventListener?.("pageshow", current);
+  if (!w.history) return;
+  for (const method of ["pushState", "replaceState"] as const) {
+    const original = w.history[method];
+    w.history[method] = function (...args: Parameters<History["pushState"]>) {
+      if (args[2] != null) check(new URL(args[2], w.location.href).href);
+      original.apply(this, args);
+      current();
+    };
+  }
+}
+
+// If an older tab records a withdrawal, stop the active tag and phone swap.
+// Saved refusals are honored even past the old prompt's 90-day lifetime.
+function respectWithdrawal() {
+  if (!initialized || stopped || measurementEnabled()) return;
+  stopped = true;
+  activeWrite?.abort();
+  const w = window as unknown as GoogleWindow;
+  Object.assign(w, { "ga-disable-G-QKZ85G7M1L": true, "ga-disable-AW-824664390": true });
+  w.gtag("consent", "update", { ad_storage:"denied", analytics_storage:"denied", ad_user_data:"denied" });
+  clearForwardingNumber();
+}
+
+// Restrict contact matching before the native form can be autofilled.
+// This does not change the storage defaults or suppress the saved-form event.
+const nativeFormPath = (path: string) => /^\/(?:newcustomer|onboarding)\/?$/i.test(path);
+let protectedForm = false;
+function protectFormFields(w: GoogleWindow, initial = false) {
+  if (protectedForm) return;
+  protectedForm = true;
+  w.gtag("consent", initial ? "default" : "update", { ad_user_data: "denied" });
 }
 
 export function measurementQueue() {
   if (typeof window === "undefined" || !isMeasurementHost(window.location.hostname)) return;
+  respectWithdrawal();
+  if (stopped || !measurementEnabled() || !safeTagDocument()) return;
   const w = window as unknown as GoogleWindow;
   w.dataLayer ||= [];
   w.gtag ||= function () {
-    // Google distinguishes gtag commands by their arguments object.
+    // Google's command queue expects the arguments object.
     // eslint-disable-next-line prefer-rest-params
     w.dataLayer.push(arguments);
   };
   if (!initialized) {
     initialized = true;
-    w.gtag("consent", "default", {
-      analytics_storage: "denied", ad_storage: "denied", ad_user_data: "denied", ad_personalization: "denied",
-    });
-    w.gtag("set", "ads_data_redaction", true);
-    w.gtag("set", "url_passthrough", false);
-    let referrerOrigin = "";
-    try { if (document.referrer) referrerOrigin = new URL(document.referrer).origin; } catch { /* Unknown referrer. */ }
-    w.gtag("set", "page_referrer", referrerOrigin);
-    const preference = readPreference();
-    applyMeasurementStorage(preference?.choice === "yes" && preference.googleMeasurement === true);
+    if (nativeFormPath(w.location.pathname) ||
+        document.querySelector?.('form[action="/api/native-forms/"]')) protectFormFields(w, true);
+    guardNavigation(w);
+    // Use the pre-December tag defaults for standard measurement. No generated
+    // consent update, form matching, automatic contact collection or remarketing.
+    w.gtag("set", "allow_enhanced_conversions", false);
+    w.gtag("set", "allow_google_signals", false);
+    let origin = "";
+    if (document.referrer) origin = new URL(document.referrer).origin;
+    w.gtag("set", "page_referrer", origin);
+    w.gtag("set", "allow_ad_personalization_signals", false);
+    window.addEventListener?.("storage", respectWithdrawal);
+    window.addEventListener?.("pageshow", respectWithdrawal);
   }
   return w;
 }
 
-export function applyMeasurementStorage(granted: boolean) {
+export function startMeasurement() {
   const w = measurementQueue();
   if (!w) return;
-  const changed = storageGranted !== granted;
-  storageGranted = granted;
-  if (!granted) endFormGrant?.();
-  if (changed) {
-    const value = granted ? "granted" : "denied";
-    w.gtag("consent", "update", { ad_storage: value, analytics_storage: value, ad_user_data: value });
-    // Google's call forwarding library uses its own persistent cache.
-    if (granted && safeTagDocument()) {
-      w.gtag("config", "AW-824664390/" + phoneLabel, {
-        phone_conversion_number: "(310) 951-4008",
-        phone_conversion_callback: (formatted: string, dial: string) => {
-          if (storageGranted) setForwardingNumber(formatted, dial);
-        },
-      });
-    } else {
-      clearForwardingNumber();
-    }
-  }
-  syncAttribution(granted);
+  saveCampaign();
+  return w;
 }
 
-// GTM can hash contact data asynchronously. Close the grant when it finishes,
-// when the visitor withdraws or leaves the form, or when its event times out.
+export function enablePhoneMeasurement(w: GoogleWindow) {
+  w.gtag("config", "AW-824664390/" + phoneLabel, {
+    phone_conversion_number: "(310) 951-4008",
+    phone_conversion_callback: (formatted: string, dial: string) => {
+      if (!stopped && measurementEnabled() && safeTagDocument()) setForwardingNumber(formatted, dial);
+    },
+  });
+}
+
+// The current intake publishes only a saved-form event. Storage defaults do
+// not confer permission to share an applicant's contact fields.
 export function publishFormMeasurement(
   consent: boolean,
   event: Record<string, unknown>,
   clearData?: () => void,
 ) {
-  endFormGrant?.();
-  if (!safeTagDocument()) { clearData?.(); return; }
   const w = measurementQueue();
-  if (!w) { clearData?.(); return; }
-  if (!consent) { w.dataLayer.push(event); return; }
-
-  const finish = () => {
-    if (endFormGrant !== finish) return;
-    endFormGrant = undefined;
-    clearTimeout(timer);
-    clearData?.();
-    w.gtag("consent", "update", { ad_user_data: storageGranted ? "granted" : "denied" });
-  };
-  const timer = setTimeout(finish, 1500);
-  endFormGrant = finish;
-  try {
-    w.gtag("consent", "update", { ad_user_data: "granted" });
-    w.dataLayer.push({ ...event, eventCallback: (...args: unknown[]) => {
-      finish();
-      if (typeof event.eventCallback === "function") event.eventCallback(...args);
-    } });
-  } catch (error) { finish(); throw error; }
-  return finish;
+  if (!w || consent) { clearData?.(); return; }
+  w.dataLayer.push(event);
 }

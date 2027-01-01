@@ -1,37 +1,25 @@
 import { NextRequest, NextResponse } from "next/server";
+import { campaignKeys, cleanTouch, hasContact } from "@/lib/attribution";
 
 export const dynamic = "force-dynamic";
 
-/**
- * Server-side attribution cookie setter.
- * Called on first visit to store UTM params and referral data in a
- * server-set cookie (bypasses Safari ITP 7-day JS cookie cap).
- * Cookie lasts 90 days.
- */
+// Marketing source only. Never create an opt-in record or store arbitrary URL fields.
 export async function POST(request: NextRequest) {
   try {
-    const {
-      consent,
-      utm_source,
-      utm_medium,
-      utm_campaign,
-      utm_content,
-      utm_term,
-      referrer,
-      landing_page,
-    } = await request.json();
-
-    if (consent !== true) return NextResponse.json({ error: "Consent required" }, { status: 400 });
+    if (!request.headers.get("content-type")?.startsWith("application/json") ||
+        request.headers.get("sec-fetch-site") === "cross-site") {
+      return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+    }
+    const body = await request.json();
+    const touch = cleanTouch({ ...body, path: body.landing_page, referrer: "" });
+    const referrer = typeof body.referrer === "string" && /^[a-z0-9.-]{1,253}$/i.test(body.referrer) ? body.referrer : "";
     const attribution = {
-      utm_source: utm_source || "",
-      utm_medium: utm_medium || "",
-      utm_campaign: utm_campaign || "",
-      utm_content: utm_content || "",
-      utm_term: utm_term || "",
-      referrer: referrer || "",
-      landing_page: landing_page || "",
-      timestamp: new Date().toISOString(),
+      ...Object.fromEntries(campaignKeys.filter(k => touch[k]).map(k => [k, touch[k]])),
+      landing_page: touch.path, referrer, timestamp: touch.at,
     };
+    if (hasContact(touch.path) || hasContact(referrer) || campaignKeys.some(k => hasContact(touch[k] ?? "", k))) {
+      return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+    }
 
     const response = NextResponse.json({ success: true });
 

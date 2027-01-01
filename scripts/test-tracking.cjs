@@ -12,7 +12,7 @@ function load(file, mocks = {}, globals = {}) {
   const js = ts.transpileModule(fs.readFileSync(file, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2020 },
   }).outputText;
-  vm.runInNewContext(js, { module: testModule, exports: testModule.exports, require: n => mocks[n] || require(n), URLSearchParams, URL, AbortSignal, setTimeout, clearTimeout, ...globals }, { filename: file });
+  vm.runInNewContext(js, { module: testModule, exports: testModule.exports, require: n => mocks[n] || require(n), URLSearchParams, URL, AbortController, AbortSignal, setTimeout, clearTimeout, ...globals }, { filename: file });
   return testModule.exports;
 }
 function scenario(hostname = 'sosadmissions.com', preference, {referrer = '', fetch = async () => ({ ok: true }), timers = {}} = {}) {
@@ -20,11 +20,11 @@ function scenario(hostname = 'sosadmissions.com', preference, {referrer = '', fe
   const scripts = [];
   const storage = new Map();
   if (preference) storage.set('sos_measurement_preference_v1', JSON.stringify(preference));
-  const window = { location: { hostname, origin: 'https://' + hostname, pathname, href: `https://${hostname}/?gclid=test-only`, search: '?gclid=test-only' } };
+  const window = Object.assign(new EventTarget(), { location: { hostname, origin: 'https://' + hostname, pathname, href: `https://${hostname}/?gclid=test-only`, search: '?gclid=test-only' } });
   const effects = [];
   const globals = {
     window, document: { head: { appendChild: s => scripts.push(s) }, createElement: () => ({}), referrer, cookie: '' },
-    localStorage: { getItem: k => storage.get(k), setItem: (k,v) => storage.set(k,v), removeItem: k => storage.delete(k) },
+    localStorage: { getItem: k => storage.get(k) ?? null, setItem: (k,v) => storage.set(k,v), removeItem: k => storage.delete(k) },
     fetch, ...timers,
   };
   const consent = load('src/lib/measurement-consent.ts', {
@@ -45,110 +45,78 @@ function scenario(hostname = 'sosadmissions.com', preference, {referrer = '', fe
 const s = scenario();
 s.visit('/');
 const cmd = s.window.dataLayer;
-assert.deepEqual(Array.from(cmd[0]).slice(0, 2), ['consent', 'default']);
-assert.equal(Object.keys(cmd[0][2]).length, 4);
-assert.ok(Object.values(cmd[0][2]).every(v => v === 'denied'));
-assert.equal(cmd.some(e => e[0] === 'config' && String(e[1]).includes('/')), false, 'no call forwarding cache without Accept');
-s.consent.applyMeasurementStorage(true);
-const accepted = cmd.find(e => e[1] === 'update')[2];
-assert.equal(accepted.analytics_storage, 'granted');
-assert.equal(accepted.ad_storage, 'granted');
-assert.equal(accepted.ad_user_data, 'granted');
-assert.equal(accepted.ad_personalization, undefined, 'personalization stays at its denied default');
-assert.equal(cmd.some(e => e[0] === 'config' && String(e[1]).includes('/')), true);
-s.storage.set('k2zvCLyEzpQBEMbCnYkD,3109514008_expiresAt', '123');
-s.consent.applyMeasurementStorage(false);
-assert.equal(cmd.at(-1)[2].ad_storage, 'denied');
-assert.equal(cmd.at(-1)[2].ad_user_data, 'denied');
-assert.equal(s.storage.has('k2zvCLyEzpQBEMbCnYkD,3109514008_expiresAt'), false);
-let navigations = 0, cleared = 0;
-const formEvent = { event: 'sos_native_form_submitted', eventCallback: () => navigations++ };
-s.consent.publishFormMeasurement(true, formEvent, () => cleared++);
-assert.equal(cmd.at(-2)[2].ad_user_data, 'granted');
-assert.equal(cmd.at(-1).event, 'sos_native_form_submitted');
-const firstCompletion = cmd.at(-1).eventCallback;
-s.consent.publishFormMeasurement(true, formEvent, () => cleared++);
-assert.equal(cleared, 1);
-const currentCompletion = cmd.at(-1).eventCallback;
-firstCompletion();
-assert.equal(cmd.at(-1).event, 'sos_native_form_submitted', 'late callback cannot revoke a newer grant');
-currentCompletion();
-assert.equal(cleared, 2); assert.equal(navigations, 2);
-assert.equal(cmd.at(-1)[2].ad_user_data, 'denied');
-s.consent.publishFormMeasurement(true, formEvent, () => cleared++);
-s.consent.applyMeasurementStorage(false);
-assert.equal(cleared, 3, 'withdrawal closes a pending form grant immediately');
-assert.equal(cmd.at(-1)[2].ad_user_data, 'denied');
-s.consent.publishFormMeasurement(false, formEvent);
-assert.equal(cmd.at(-1).event, 'sos_native_form_submitted');
-s.consent.applyMeasurementStorage(true);
-s.consent.publishFormMeasurement(true, formEvent);
-cmd.at(-1).eventCallback();
-assert.equal(cmd.at(-1)[2].ad_user_data, 'granted', 'form completion preserves the current site grant');
-s.consent.publishFormMeasurement(true, formEvent);
-const pendingCompletion = cmd.at(-1).eventCallback;
-s.consent.applyMeasurementStorage(false);
-pendingCompletion();
-assert.equal(cmd.at(-1)[2].ad_user_data, 'denied', 'late form completion cannot restore withdrawn permission');
-assert.equal(cmd.some(e => e[2]?.ad_personalization === 'granted'), false);
-const adsLanding = scenario();
-adsLanding.visit('/', '?gad_source=1&gad_campaignid=123&gclsrc=aw.ds&gclid=Test-123&utm_campaign=Fall%202026');
-assert.equal(adsLanding.scripts.length, 2);
-// Tag Assistant opens the real page with a millisecond timestamp. The
-// diagnostic marker must not grant storage, change the goal or leak into its URL.
-const debugStamp = String(Date.now());
-for (const path of ['/purchase/', '/info-form/', '/payment/', '/thank-you/']) {
-  const debug = scenario('sosadmissions.com', undefined, {referrer: 'https://tagassistant.google.com/'});
-  debug.visit(path, '?utm_source=internal_test&gtm_debug=' + debugStamp);
-  debug.visit(path, '?_dbg=1');
-  assert.equal(debug.scripts.length, 2, 'Tag Assistant must be able to load Google tags');
-  const events = debug.window.dataLayer.filter(x => x.event === 'sos_route_view');
-  assert.equal(events.length, 1);
-  assert.equal(events[0].sos_route_url, 'https://sosadmissions.com' + path);
-  assert.equal(debug.window.dataLayer.some(x => x[0] === 'event' && x[1] === 'conversion'), false);
-  assert.ok(Object.values(debug.window.dataLayer[0][2]).every(v => v === 'denied'));
-  assert.equal(debug.window.dataLayer.some(x => x[1] === 'update'), false);
+assert.equal(cmd.some(e=>e[0]==='consent'),false);
+assert.equal(cmd.find(e=>e[1]==='allow_enhanced_conversions')[2],false);
+assert.equal(cmd.find(e=>e[1]==='allow_ad_personalization_signals')[2],false);
+assert.equal(cmd.filter(e => e[0] === 'config' && String(e[1]).includes('/')).length, 1);
+assert.equal(s.storage.has('sos_measurement_preference_v1'), false);
+s.consent.publishFormMeasurement(false,{ event:'sos_native_form_submitted' });
+assert.equal(cmd.at(-1).event,'sos_native_form_submitted');
+assert.equal(cmd.some(e=>e[2]?.ad_user_data==='granted'),false);
+const legacy = {choice:'yes',token:'a'.repeat(64),until:Date.now()+600000};
+for (const pref of [{choice:'no',until:0},{choice:'no',until:legacy.until},{choice:'no'}, {...legacy,withdrawn:true}, {...legacy,googleMeasurement:false},{choice:'invalid'}]) {
+  const blocked = scenario('sosadmissions.com',pref);
+  blocked.document.cookie = '_gcl_aw=unchanged';
+  blocked.visit('/purchase/', '?fbclid=campaign');
+  blocked.visit('/info-form/');
+  assert.equal(blocked.scripts.length,0);
+  assert.equal(blocked.window.dataLayer,undefined);
+  assert.equal(blocked.document.cookie,'_gcl_aw=unchanged');
+  assert.notEqual(blocked.consent.readPreference()?.choice,'yes');
 }
-for (const query of ['_dbg=1', 'gtm_debug=' + debugStamp + '&_dbg=1']) {
-  const debug = scenario();
-  debug.visit('/purchase/', '?' + query);
-  assert.equal(debug.scripts.length, 2);
+for (const pref of [legacy, {...legacy,googleMeasurement:true}, {...legacy,until:0}]) {
+  const visit = scenario('sosadmissions.com',pref);
+  visit.visit('/info-form/');
+  assert.equal(visit.scripts.length,2);
+  assert.equal(visit.window.dataLayer.some(e=>e[0]==='consent'),false);
 }
-for (const query of ['gtm_debug=', 'gtm_debug=5551234567', 'gtm_debug=1000000000000',
-  'gtm_debug=' + debugStamp + '&gtm_debug=' + debugStamp, 'gtm_debug=test%40example.org',
-  '_dbg=2', '_dbg=1&_dbg=1', '_dbg=1&email=test%40example.org',
-  'gtm_debug=' + debugStamp + '&unsupported=1', 'gtm_debug=' + debugStamp + '#bad=hash']) {
-  const debug = scenario();
-  debug.visit('/purchase/', '?' + query);
-  assert.equal(debug.scripts.length, 0);
-  assert.equal(debug.window.dataLayer.some(x => x.event), false);
-}
-const legacy = { choice: 'yes', until: Date.now() + 999999, token: 'a'.repeat(64) };
-for (const [pref, grants] of [[legacy,false],[{...legacy,googleMeasurement:true},true],[{...legacy,googleMeasurement:true,until:0},false]]) {
-  const session = scenario('sosadmissions.com',pref); session.visit('/');
-  for (const key of ['analytics_storage', 'ad_storage', 'ad_user_data']) {
-    assert.equal(session.window.dataLayer.some(e => e[1] === 'update' && e[2][key] === 'granted'), grants);
+for (const path of ['/purchase/','/info-form/','/payment/','/thank-you/']) {
+  for (const query of ['?utm_campaign=MBA-2026-2027','?utm_campaign=Class_2026_2027&fbclid=abc12345','?utm_campaign=MBA20270101','?date=2027-01-01','?date=01%2F01%2F2027','?fbclid=abc-23&utm_term=test','?custom=abc#anchor','?_gl=test&gad_source=1&gad_campaignid=32416222045&gclid=abc123456789xy','?gad_source=1&gad_campaignid=19000000000&gbraid=testabcdefgh','?gad_source=1&gad_campaignid=1400000000&wbraid=testabcdefgh','?gtm_debug='+Date.now()+'&_dbg=1','?gad_source=1&gclsrc=aw.ds&gclid=Test-123&utm_campaign=Fall%202026']) {
+    const ok=scenario();
+    ok.visit(path,query);
+    assert.equal(ok.scripts.length,2);
+    assert.equal(ok.window.dataLayer.find(e=>e.event==='sos_route_view').sos_route_url,'https://sosadmissions.com'+path);
   }
 }
-const referral = scenario('sosadmissions.com', {...legacy, googleMeasurement: true}, {referrer: 'https://example.org/search?q=admissions'});
-referral.visit('/');
-assert.equal(referral.scripts.length, 2);
-assert.ok(referral.scripts.every(script => script.referrerPolicy === 'origin'));
-const referralCommands = referral.window.dataLayer;
-const refIndex = referralCommands.findIndex(e => e[0] === 'set' && e[1] === 'page_referrer');
-assert.equal(referralCommands[refIndex][2], 'https://example.org');
-assert.ok(refIndex < referralCommands.findIndex(e => e[0] === 'config'));
-for (const query of ['email=test%40example.org', 'first_name=Someone', 'telephone=5551234567', 'q=test%40example.org', 'q=%2B1%20(202)%20555-0199']) {
-  const privateReferral = scenario('sosadmissions.com', undefined, {referrer: 'https://example.org/search?' + query});
-  privateReferral.visit('/');
-  assert.equal(privateReferral.scripts.length, 0, 'sensitive external referral blocks Google tag loading');
+for (const query of ['?email=private%40example.test','?q=person%3D%40example.test','?q=person=%40example.test','?q=private%2540example.test','#contact=private@example.test','?q=%2B1%20(202)%20555-0199','?q=2026-2027%20call2025550199','?tel=2025550199','?phone=call2025550199','?mobile=office2025550199now','?note=number2025550199','?q=202−555−0199','?q=202%E2%88%92555%E2%88%920199','?q=202·555·0199','?phone=202-555-0199x41','?note=2025550199ext123','?q=202%2F555%2F0199EXT.3','?q=2025550199%257841','?gad_campaignid=44770090012','?gad_source=1&gad_campaignid=44770090012','?tel=202%C2%A0555%C2%A00199','?tel=202%25E2%2580%25AF555%25E2%2580%25AF0199','?gad_campaignid=2025550199','?gad_campaignid=12025550199','?q=%252B12025550199','?q=abc&email=someone%40example.org','#310-555-0100']) {
+  const unsafe=scenario();
+  unsafe.visit('/purchase/',query);
+  assert.equal(unsafe.scripts.length,0,query);
+  assert.equal(unsafe.window.dataLayer,undefined);
+  const referral = scenario('sosadmissions.com',undefined,{referrer:'https://example.org/'+query});
+  referral.visit('/info-form/');
+  assert.equal(referral.scripts.length,0);
 }
-const originWithPrivateQuery = scenario('sosadmissions.com', undefined, {referrer: 'https://sosadmissions.com/?email=test@example.org'});
-originWithPrivateQuery.visit('/');
-assert.equal(originWithPrivateQuery.scripts.length, 0);
-const unsafe = scenario(); unsafe.visit('/contact-us/', '?email=somebody%40example.test');
-assert.equal(unsafe.scripts.length, 0);
-assert.equal(unsafe.window.dataLayer.some(e => e.event), false);
+for(const name of ['onboarding','newcustomer']) {
+  const intake=scenario();
+  intake.visit('/'+name+'/');
+  assert.equal(intake.window.dataLayer[0][0],'consent');
+  assert.equal(intake.window.dataLayer[0][1],'default');
+  assert.equal(intake.window.dataLayer[0][2].ad_user_data,'denied');
+  assert.equal(intake.window.dataLayer[0][2].ad_storage,undefined);
+  assert.equal(intake.scripts.length,2);
+}
+const embedded=scenario();
+embedded.visit('/call2025550199/');
+assert.equal(embedded.scripts.length,0);
+const hostContact = scenario('sosadmissions.com',undefined,{referrer:'https://2025550199.example.test/'});
+hostContact.visit('/purchase/');
+assert.equal(hostContact.scripts.length,0);
+const changing = scenario();
+changing.window.history = {pushState(){}, replaceState(){}};
+changing.visit('/purchase/');
+changing.window.history.pushState(null,'','?fbclid=xyz');
+assert.ok(changing.consent.measurementQueue());
+changing.window.history.replaceState(null,'','?tel=2025550199');
+assert.equal(changing.window['ga-disable-G-QKZ85G7M1L'],true);
+assert.equal(changing.window['ga-disable-AW-824664390'],true);
+changing.window.history.pushState(null,'','/info-form/');
+assert.equal(changing.consent.measurementQueue(),undefined, 'do not send the previous URL as a virtual referrer');
+const referral = scenario('sosadmissions.com',legacy,{referrer:'https://example.org/search?fbclid=123abc'});
+referral.visit('/');
+assert.equal(referral.scripts.length,2);
+assert.ok(referral.scripts.every(script=>script.referrerPolicy==='origin'));
+assert.equal(referral.window.dataLayer.find(e=>e[1]==='page_referrer')[2],'https://example.org');
 assert.equal(s.scripts.length, 2, 'initializes immediately without interaction/timer');
 assert.equal(s.window.dataLayer.filter(e => e.event === 'gtm.js').length, 1);
 s.visit('/'); // effect replay/remount
@@ -212,63 +180,64 @@ for (const html of [...strings(blog), crisis]) {
 assert.equal(count, 95, 'all 94 article links plus crisis content covered');
 console.log('PASS: 95 HTML-content phone links, fallback byte preservation, formatting, unrelated numbers and HTML escaping.');
 
-async function testAttributionRequests() {
-  const turn = () => new Promise(resolve => setImmediate(resolve));
-  const requests = [], scheduled = [];
-  let failed = 0;
-  const session = scenario('sosadmissions.com', undefined, {
-    fetch: async (_url, request) => {
-      requests.push(request.method);
-      if (failed++ === 0) throw new Error('offline');
-      return { ok: failed > 2 };
-    },
-    timers: { setTimeout: callback => { scheduled.push(callback); return callback; }, clearTimeout: () => {} },
+
+async function campaign() {
+  let inflight;
+  const tab=scenario('sosadmissions.com',undefined,{fetch:(_url,opts)=>new Promise(resolve=>{
+    inflight=opts.signal;
+    inflight.addEventListener('abort',()=>resolve({ok:false}));
+  })});
+  tab.visit('/','?gclid=pending-click');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(inflight.aborted,false);
+  tab.storage.set('sos_measurement_preference_v1',JSON.stringify({choice:'no',until:0}));
+  tab.window.dispatchEvent(new Event('storage'));
+  assert.equal(inflight.aborted,true);
+  assert.equal(tab.consent.measurementQueue(),undefined);
+  const requests=[];
+  const session=scenario('sosadmissions.com',undefined,{
+    fetch: async(url, options)=>{requests.push([url,options.method,JSON.parse(options.body)]);return {ok:true};},
   });
   session.visit('/');
-  scheduled.splice(0); // These synchronous timers sweep Google storage; DELETE retries start after fetch.
-  await turn();
-  for (let i = 0; i < 2; i++) { assert.equal(scheduled.length, 1); scheduled.shift()(); await turn(); }
-  assert.deepEqual(requests, ['DELETE', 'DELETE', 'DELETE']);
-  assert.equal(scheduled.length, 0, 'successful deletion is acknowledged');
-  const sequence = [];
-  let finishPost;
-  const delayed = scenario('sosadmissions.com', undefined, {
-    fetch: async (_url, request) => {
-      sequence.push(request.method);
-      if (request.method === 'POST') await new Promise(resolve => { finishPost = resolve; });
-      return {ok: true};
-    },
+  await new Promise(resolve=>setImmediate(resolve));
+  session.visit('/purchase/','?gclid=paid-click&utm_campaign=MBA&fbclid=irrelevant');
+  await new Promise(resolve=>setImmediate(resolve));
+  session.visit('/get-started/','?utm_campaign=internal');
+  await new Promise(resolve=>setImmediate(resolve));
+  session.visit('/info-form/');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(requests,[['/api/attribution/','POST',{utm_campaign:'MBA',gclid:'paid-click',referrer:'',landing_page:'/purchase/'}]]);
+  assert.equal(JSON.parse(session.storage.get('sos_attribution_data')).gclid,'paid-click');
+  assert.equal(session.storage.has('sos_measurement_preference_v1'),false);
+  const utm=scenario();
+  utm.visit('/', '?utm_campaign=first');
+  await new Promise(resolve=>setImmediate(resolve));
+  utm.visit('/purchase/', '?utm_campaign=internal');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(JSON.parse(utm.storage.get('sos_attribution_data')).utm_campaign,'first');
+  const same=scenario();
+  same.window.history = {pushState(_s,_t,url){
+    const next=new URL(url,same.window.location.href);
+    Object.assign(same.window.location,{search:next.search,href:next.href});
+  },replaceState(){}};
+  same.visit('/purchase/');
+  same.window.history.pushState(null,'','?gclid=second-campaign');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(JSON.parse(same.storage.get('sos_attribution_data')).gclid,'second-campaign');
+  assert.equal(same.window.dataLayer.filter(x=>x.event==='sos_route_view').length,1);
+  const retries=[];
+  const failed=scenario('sosadmissions.com', undefined, {
+    fetch: async(_url,opts)=>{retries.push(opts.body); return {ok:retries.length>1};},
   });
-  delayed.visit('/', '?utm_source=test'); await turn();
-  delayed.consent.applyMeasurementStorage(true); await turn();
-  delayed.consent.applyMeasurementStorage(false); await turn();
-  assert.deepEqual(sequence, ['DELETE', 'POST']);
-  finishPost(); await turn();
-  assert.deepEqual(sequence, ['DELETE', 'POST', 'DELETE']);
-  assert.equal(delayed.storage.has('sos_attribution_set'), false);
-  console.log('PASS: attribution deletion retries network and HTTP failures, and follows a pending grant.');
+  failed.visit('/','?gclid=offline-test');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.ok(failed.storage.get('sos_attribution_pending'));
+  failed.visit('/purchase/');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(JSON.parse(failed.storage.get('sos_attribution_data')).gclid,'offline-test');
+  assert.equal(retries.length,2);
+  assert.equal(retries[0],retries[1]);
+  assert.ok(!failed.storage.get('sos_attribution_pending'));
+  console.log('PASS: automatic measurement, unmodified saved declines, campaign retention, contact exclusions, route coverage.');
 }
-testAttributionRequests().catch(error => { console.error(error); process.exitCode = 1; });
-
-const timers = new Set();
-const racing = scenario('sosadmissions.com', undefined, { timers: {
-  setTimeout: fn => { timers.add(fn); return fn; },
-  clearTimeout: fn => timers.delete(fn),
-} });
-racing.visit('/');
-racing.consent.applyMeasurementStorage(true);
-racing.consent.applyMeasurementStorage(false);
-const denialSweeps = Array.from(timers);
-assert.equal(denialSweeps.length, 3);
-racing.document.cookie = '_ga=late-write';
-racing.storage.set('_gcl_ls', 'late-write');
-denialSweeps[0]();
-assert.match(racing.document.cookie, /_ga=; Max-Age=0/);
-assert.equal(racing.storage.has('_gcl_ls'), false);
-racing.consent.applyMeasurementStorage(true);
-assert.equal(timers.size, 0, 'a new Accept cancels pending sweeps');
-racing.document.cookie = '_ga=accepted';
-racing.storage.set('_gcl_ls', 'accepted');
-denialSweeps[1](); // A previously dispatched timer can still finish.
-assert.equal(racing.document.cookie, '_ga=accepted');
-assert.equal(racing.storage.get('_gcl_ls'), 'accepted');
+campaign().catch(error=>{console.error(error);process.exitCode=1;});
